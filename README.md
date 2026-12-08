@@ -8,18 +8,25 @@ lean-svm compiles Lean 4 to Solana sBPF bytecode. Solana's verification infrastr
 
 ## Prerequisites
 
-| Tool | Install | Purpose |
-|------|---------|---------|
-| [Lean 4](https://leanprover.github.io/) | `curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \| bash -s -- -y` | Compile your program |
-| [Solana CLI](https://docs.solanalabs.com/cli/install) | `sh -c "$(curl -sSfL https://release.anza.xyz/v4.4.2/install)"` | Deploy and manage programs |
-| [Rust/Cargo](https://rustup.rs/) | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` | Install solana-verify (not for writing Rust) |
-| [Docker](https://docs.docker.com/get-docker/) | See Docker docs | Runs the reproducible build |
-| [Node.js](https://nodejs.org/) | See Node docs | Security metadata upload |
-
-After installing Rust/Cargo:
+**[Lean 4](https://leanprover.github.io/)** -- compile your program
 ```bash
+curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | bash -s -- -y
+```
+
+**[Solana CLI v4.4.2+](https://docs.solanalabs.com/cli/install)** -- deploy and manage programs
+```bash
+sh -c "$(curl -sSfL https://release.anza.xyz/v4.4.2/install)"
+```
+
+**[Rust/Cargo](https://rustup.rs/)** -- only used to install solana-verify, not for writing Rust
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 cargo install solana-verify --locked
 ```
+
+**[Docker](https://docs.docker.com/get-docker/)** -- runs the reproducible build inside the container
+
+**[Node.js](https://nodejs.org/)** -- security metadata upload (optional)
 
 > **Don't have a Solana keypair?** Generate one:
 > ```bash
