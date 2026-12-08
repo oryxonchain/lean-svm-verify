@@ -8,8 +8,9 @@ lean-svm compiles Lean 4 to Solana sBPF bytecode. Solana's verification infrastr
 
 - [Lean 4](https://leanprover.github.io/) (via elan)
 - [Solana CLI v4.4.2+](https://docs.solanalabs.com/cli/install)
-- [solana-verify](https://github.com/solana-foundation/solana-verifiable-build) (`cargo install solana-verify --locked`)
-- [Node.js](https://nodejs.org/) (for `@solana-program/program-metadata`, security.txt upload)
+- [Rust/Cargo](https://rustup.rs/) (only used to install solana-verify, not for writing Rust)
+- [Docker](https://docs.docker.com/get-docker/)
+- [Node.js](https://nodejs.org/) (for security.txt metadata upload)
 - A lean-svm project with a pinned dependency rev in `lakefile.toml`
 
 ## Architecture
