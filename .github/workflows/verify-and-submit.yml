@@ -5,7 +5,6 @@ on:
       program_id:
         description: 'On-chain program ID'
         required: true
-        default: '7LfaVMstjiTGPePBSQqN2v4jnmXV9TqanigQkhmYeYsp'
       repo:
         description: 'Source repo URL'
         required: true
@@ -13,13 +12,15 @@ on:
       commit:
         description: 'Commit hash'
         required: true
-        default: '414fd5f'
       rpc:
         description: 'RPC URL'
         required: true
-        default: 'https://solitary-patient-rain.solana-mainnet.quiknode.pro/f8ac91e8cebca1077ecfd02d2a6d2443dc6e81eb/'
       keypair:
-        description: 'Base58 keypair (upgrade authority) for PDA upload'
+        description: 'Keypair JSON array (upgrade authority). Leave empty to only verify without submitting.'
+        required: false
+        default: ''
+      security_json:
+        description: 'Security.txt JSON (name, project_url, contacts, policy). Optional.'
         required: false
         default: ''
 
@@ -41,26 +42,24 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - run: cargo install solana-verify --locked
 
-      - name: Clone source repo
+      - name: Clone and parse config
+        id: config
         run: |
           git clone ${{ github.event.inputs.repo }} /tmp/repo
           cd /tmp/repo
           git checkout ${{ github.event.inputs.commit }}
 
-      - name: Parse config
-        id: config
-        run: |
-          cd /tmp/repo
           if [ ! -f lean-svm-verify.toml ]; then
             echo "Error: lean-svm-verify.toml not found"
             exit 1
           fi
+
           get() { grep "^$1" lean-svm-verify.toml | sed 's/.*=\s*"\?\([^"]*\)"\?.*/\1/' | tr -d ' '; }
           echo "module=$(get module)" >> $GITHUB_OUTPUT
           echo "entrypoint=$(get entrypoint)" >> $GITHUB_OUTPUT
           echo "output_name=$(get output_name)" >> $GITHUB_OUTPUT
 
-      - name: Build with Lean + lean-svm
+      - name: Build
         run: |
           cd /tmp/repo
           lake update
@@ -72,81 +71,64 @@ jobs:
             -o target/deploy/${{ steps.config.outputs.output_name }}.so \
             --certify
 
-      - name: Compare hashes
+      - name: Verify hashes
         run: |
           cd /tmp/repo
-          SO="target/deploy/${{ steps.config.outputs.output_name }}.so"
+          OUTPUT="${{ steps.config.outputs.output_name }}"
+          SO="target/deploy/${OUTPUT}.so"
 
-          echo "=== Build hash ==="
           BUILD_HASH=$(solana-verify get-executable-hash "$SO")
-          echo "$BUILD_HASH"
-
-          echo "=== On-chain hash ==="
           ONCHAIN_HASH=$(solana-verify get-program-hash \
             -u ${{ github.event.inputs.rpc }} \
             ${{ github.event.inputs.program_id }})
-          echo "$ONCHAIN_HASH"
 
-          if [ "$BUILD_HASH" = "$ONCHAIN_HASH" ]; then
-            echo ""
-            echo "VERIFIED: hashes match"
-          else
-            echo ""
-            echo "MISMATCH: build=$BUILD_HASH on-chain=$ONCHAIN_HASH"
+          echo "Build:    $BUILD_HASH"
+          echo "On-chain: $ONCHAIN_HASH"
+
+          if [ "$BUILD_HASH" != "$ONCHAIN_HASH" ]; then
+            echo "MISMATCH"
             exit 1
           fi
+          echo "VERIFIED"
 
-      - name: Generate Rust harness + upload PDA + submit to OtterSec
+      - name: Submit to OtterSec
         if: ${{ github.event.inputs.keypair != '' }}
         run: |
           cd /tmp/repo
           OUTPUT="${{ steps.config.outputs.output_name }}"
-
-          # Generate minimal Cargo.toml
-          cat > Cargo.toml << 'CARGO'
-          [package]
-          name = "lean-svm-verify"
-          version = "0.1.0"
-          edition = "2021"
-          [lib]
-          crate-type = ["cdylib"]
-          [workspace.metadata.cli]
-          solana = "4.4.2"
-          CARGO
-          # Remove leading whitespace from heredoc
-          sed -i 's/^          //' Cargo.toml
-
-          mkdir -p src
-          echo "// auto-generated" > src/lib.rs
-
-          # Write keypair
           echo '${{ github.event.inputs.keypair }}' > /tmp/keypair.json
 
-          # Upload PDA
           solana-verify verify-from-repo \
             -u "${{ github.event.inputs.rpc }}" \
             --program-id ${{ github.event.inputs.program_id }} \
             -k /tmp/keypair.json \
-            --skip-build \
-            --skip-prompt \
+            --skip-build --skip-prompt \
             --commit-hash ${{ github.event.inputs.commit }} \
             --base-image ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-2 \
             --library-name "$OUTPUT" \
             ${{ github.event.inputs.repo }}
 
-          # Submit to OtterSec
           UPLOADER=$(solana-keygen pubkey /tmp/keypair.json)
           solana-verify remote submit-job \
             -u "${{ github.event.inputs.rpc }}" \
             --program-id ${{ github.event.inputs.program_id }} \
             --uploader "$UPLOADER"
 
-          # Cleanup
-          rm -f /tmp/keypair.json
-          rm -f Cargo.toml src/lib.rs
-          rmdir src 2>/dev/null || true
+      - name: Upload security.txt
+        if: ${{ github.event.inputs.keypair != '' && github.event.inputs.security_json != '' }}
+        run: |
+          echo '${{ github.event.inputs.security_json }}' > /tmp/security.json
+          npx @solana-program/program-metadata write security \
+            ${{ github.event.inputs.program_id }} /tmp/security.json \
+            -k /tmp/keypair.json \
+            --rpc "${{ github.event.inputs.rpc }}"
+          rm -f /tmp/security.json
 
-      - name: Upload verified binary
+      - name: Cleanup
+        if: always()
+        run: rm -f /tmp/keypair.json /tmp/security.json
+
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: verified-binary
