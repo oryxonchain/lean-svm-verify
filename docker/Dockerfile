@@ -37,8 +37,7 @@ RUN chmod +x /usr/local/bin/cargo-build-sbf-wrapper && \
     mv $(which cargo-build-sbf) /usr/local/bin/real-cargo-build-sbf && \
     ln -s /usr/local/bin/cargo-build-sbf-wrapper $(dirname $(which real-cargo-build-sbf))/cargo-build-sbf
 
-COPY scripts/build-and-verify.sh /usr/local/bin/lean-svm-build
-RUN chmod +x /usr/local/bin/lean-svm-build
+
 
 RUN cargo --version && lean --version && lake --version && solana --version && solana-verify --version
 
