@@ -1,32 +1,40 @@
 # lean-svm-verify
 
-Build, verify, and deploy Lean 4 programs on Solana.
+Reproducible build and on-chain verification pipeline for [lean-svm](https://github.com/aeyakovenko/lean-svm) Solana programs.
 
-lean-svm-verify handles the gap between writing Lean 4 code on [lean-svm](https://github.com/aeyakovenko/lean-svm) and getting a verified, production-ready Solana program. You write Lean. This takes care of reproducible builds, on-chain verification, and security metadata.
+lean-svm compiles Lean 4 to Solana sBPF bytecode. Solana's verification infrastructure ([solana-verify](https://github.com/solana-foundation/solana-verifiable-build)) assumes Rust. This project bridges that gap, letting lean-svm programs go through the standard `solana-verify` pipeline and get verified on [OtterSec](https://verify.osec.io) and Solscan.
 
-## What it does
+## Prerequisites
 
-- Reproducible builds of lean-svm programs inside Docker
-- On-chain hash verification through solana-verify and OtterSec
-- Security.txt metadata upload for Solscan
-- Works with any lean-svm project
+- [Lean 4](https://leanprover.github.io/) (via elan)
+- [Solana CLI v4.4.2+](https://docs.solanalabs.com/cli/install)
+- [solana-verify](https://github.com/solana-foundation/solana-verifiable-build) (`cargo install solana-verify --locked`)
+- [Node.js](https://nodejs.org/) (for `@solana-program/program-metadata`, security.txt upload)
+- A lean-svm project with a pinned dependency rev in `lakefile.toml`
 
-## Setup
+## Architecture
 
-### 1. Write your program
-
-Build your Lean 4 program on lean-svm. Pin the dependency to an exact commit in `lakefile.toml`:
-
-```toml
-[[require]]
-name = "lean-svm"
-git = "https://github.com/aeyakovenko/lean-svm.git"
-rev = "0bf03527d7fb8c0872b9dfb488f173766e93a1d6"
+```
+Developer repo                    lean-svm-verify Docker image
++--------------------------+      +----------------------------------+
+| lakefile.toml            |      | Lean 4.36.0                      |
+| lean-svm-verify.toml     |      | Solana CLI v4.4.2                |
+| Cargo.toml (stub)        |  ->  | cargo-build-sbf (wrapper)        |
+| Cargo.lock (stub)        |      |   reads lean-svm-verify.toml     |
+| src/lib.rs (stub)        |      |   runs lake exe lean-svm build   |
+| YourModule.lean          |      |   outputs target/deploy/*.so     |
++--------------------------+      +----------------------------------+
 ```
 
-### 2. Add build config
+`solana-verify` mounts the repo inside the Docker container and runs `cargo build-sbf`. The image replaces `cargo-build-sbf` with a wrapper that detects `lean-svm-verify.toml`, runs the Lean build through lean-svm, and writes the .so to `target/deploy/` where `solana-verify` expects it.
 
-Create `lean-svm-verify.toml` in your repo root:
+The stub files (`Cargo.toml`, `Cargo.lock`, `src/lib.rs`) exist only to pass `solana-verify`'s pre-flight validation. They contain no Rust logic.
+
+## Usage
+
+### 1. Configure
+
+Create `lean-svm-verify.toml` in your project root:
 
 ```toml
 module = "YourModule"
@@ -35,76 +43,98 @@ output_name = "your_program"
 certify = true
 ```
 
-### 3. Initialize
+Pin your lean-svm dependency to an exact commit in `lakefile.toml`:
+
+```toml
+[[require]]
+name = "lean-svm"
+git = "https://github.com/aeyakovenko/lean-svm.git"
+rev = "0bf03527d7fb8c0872b9dfb488f173766e93a1d6"
+```
+
+### 2. Generate verification stubs
 
 ```bash
 curl -sSL https://raw.githubusercontent.com/oryxonchain/lean-svm-verify/main/scripts/init.sh | bash
 ```
 
-Generates a few small stub files that the Solana verification tooling requires. No Rust or Cargo needed. Commit the generated files.
+Generates `Cargo.toml`, `Cargo.lock`, and `src/lib.rs` from your `lean-svm-verify.toml`. No Rust toolchain required. Commit the generated files.
 
-### 4. Build and deploy
+### 3. Build and deploy
 
 ```bash
 lake update
 lake build YourModule
-lake exe lean-svm build YourModule YourModule.entrypoint -o target/deploy/your_program.so --certify
-solana program deploy target/deploy/your_program.so --program-id YOUR_PROGRAM_ID
+lake exe lean-svm build YourModule YourModule.entrypoint \
+  -o target/deploy/your_program.so --certify
+
+solana program deploy target/deploy/your_program.so \
+  --program-id YOUR_PROGRAM_ID \
+  -k /path/to/keypair.json \
+  -u $RPC
 ```
 
-### 5. Verify
+### 4. Verify
 
-Install solana-verify, then upload verification data and submit to OtterSec:
+Upload verification data on-chain and submit to OtterSec:
 
 ```bash
-cargo install solana-verify --locked
-
+# Write the verification PDA (references your repo, commit, and Docker image)
 solana-verify verify-from-repo \
-  -u $RPC --program-id $PROGRAM_ID \
+  -u $RPC \
+  --program-id $PROGRAM_ID \
   -k /path/to/keypair.json \
   --skip-build --skip-prompt \
   --commit-hash $COMMIT \
   --base-image ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-2 \
-  --library-name your_program \
+  --library-name $OUTPUT_NAME \
   https://github.com/you/your-repo
 
+# Queue OtterSec's verification worker
 solana-verify remote submit-job \
-  -u $RPC --program-id $PROGRAM_ID \
-  --uploader $YOUR_PUBKEY
+  -u $RPC \
+  --program-id $PROGRAM_ID \
+  --uploader $(solana-keygen pubkey /path/to/keypair.json)
 ```
 
-The build runs inside the Docker container through lean-svm, not through the Rust toolchain.
+OtterSec pulls the Docker image, clones your repo at the specified commit, runs the build inside the container, and compares the hash against the deployed program. If they match, the program is marked as verified.
 
-### 6. Security metadata
+### 5. Security metadata
 
-Upload project info so Solscan shows your security details:
+Upload project information for Solscan's security panel:
 
 ```bash
-npx @solana-program/program-metadata write security $PROGRAM_ID security.json \
-  -k /path/to/keypair.json --rpc $RPC
-```
-
-Where `security.json` is:
-
-```json
+cat > security.json << EOF
 {
   "name": "your-project",
   "project_url": "https://github.com/you/repo",
   "contacts": "https://x.com/you",
   "policy": "https://github.com/you/repo/blob/main/SECURITY.md"
 }
+EOF
+
+npx @solana-program/program-metadata write security \
+  $PROGRAM_ID security.json \
+  -k /path/to/keypair.json \
+  --rpc $RPC
 ```
-
-## How it works
-
-The Solana ecosystem uses solana-verify for reproducible builds. That tool runs `cargo build-sbf` inside a Docker container. lean-svm programs are not Rust.
-
-This project provides a Docker image that replaces `cargo-build-sbf` with a wrapper. When solana-verify runs the build, the wrapper reads your `lean-svm-verify.toml` and runs `lake exe lean-svm build` instead. The init script generates stub files that solana-verify checks for before it starts Docker.
-
-The result: your program gets the same verified build badge as any Anchor or native Rust program, but the code is Lean 4 compiled through lean-svm.
 
 ## Docker image
 
 `ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-2`
 
-Contains Lean 4.36.0, Solana CLI v4.4.2, and the build wrapper.
+| Component | Version |
+|-----------|---------|
+| Lean 4 | v4.36.0 |
+| Solana CLI | v4.4.2 |
+| solana-verify | 0.6.1 |
+| cargo-build-sbf | replaced by lean-svm wrapper |
+
+The image is built via GitHub Actions on every change to `docker/Dockerfile` or `scripts/`. Source: [`docker/Dockerfile`](docker/Dockerfile).
+
+## Reference
+
+- [lean-svm](https://github.com/aeyakovenko/lean-svm) - Lean 4 to Solana sBPF compiler
+- [solana-verify](https://github.com/solana-foundation/solana-verifiable-build) - Solana verified build CLI
+- [OtterSec verify](https://verify.osec.io) - Remote verification service
+- [lean-pqc](https://github.com/oryxonchain/lean-pqc) - First lean-svm program verified through this pipeline
