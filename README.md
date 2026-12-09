@@ -63,6 +63,9 @@ The stub files (`Cargo.toml`, `Cargo.lock`, `src/lib.rs`) exist only to pass `so
 Create **`lean-svm-verify.toml`** in your project root:
 
 ```toml
+[build]
+lean_version = "v4.36.0"
+lean_project = "."
 module = "YourModule"
 entrypoint = "YourModule.entrypoint"
 output_name = "your_program"
