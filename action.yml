@@ -1,4 +1,4 @@
-name: "Lean SVM Certified Build & Axiom Census"
+name: "Lean 4 Solana Verify"
 description: "Build a certified Lean 4 (lean-svm) Solana sBPF v3 program, check kernel axioms, and output reproducible ELF hashes"
 author: "oryxonchain"
 
