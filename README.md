@@ -17,7 +17,9 @@ Reproducible build, mainnet deployment, and on-chain verification toolchain for 
 - **Starter template ([`examples/counter/`](examples/counter/))**: minimal pure-Lean 4 Solana counter program (`1,192 B` certified sBPF v3 ELF, `0 B` stack, `0 B` heap) with a kernel proof, Anchor v0.30 IDL, and `security.json`.
 
 > [!NOTE]
-> First verified mainnet deployment using this pipeline: [`oryxonchain/lean-pqc`](https://github.com/oryxonchain/lean-pqc) Falcon-512 verifier ([`7LfaVMstjiTGPePBSQqN2v4jnmXV9TqanigQkhmYeYsp`](https://solscan.io/account/7LfaVMstjiTGPePBSQqN2v4jnmXV9TqanigQkhmYeYsp) on Solscan, [`is_verified: true`](https://verify.osec.io/status/7LfaVMstjiTGPePBSQqN2v4jnmXV9TqanigQkhmYeYsp) on OtterSec).
+> Verified mainnet deployments using this pipeline in [`oryxonchain/lean-pqc`](https://github.com/oryxonchain/lean-pqc) (multi-program pure Lean 4 workspace):
+> - **Falcon-512 verifier**: [`7LfaVMstjiTGPePBSQqN2v4jnmXV9TqanigQkhmYeYsp`](https://solscan.io/account/7LfaVMstjiTGPePBSQqN2v4jnmXV9TqanigQkhmYeYsp) ([`is_verified: true`](https://verify.osec.io/status/7LfaVMstjiTGPePBSQqN2v4jnmXV9TqanigQkhmYeYsp))
+> - **Two-tier SPHINCS+/XMSS verifier**: [`GoraGqyuFAqDQaYbFrXALSK3Drw9M9ZdSrejau13VzNV`](https://solscan.io/account/GoraGqyuFAqDQaYbFrXALSK3Drw9M9ZdSrejau13VzNV) ([`is_verified: true`](https://verify.osec.io/status/GoraGqyuFAqDQaYbFrXALSK3Drw9M9ZdSrejau13VzNV))
 
 ---
 
@@ -34,8 +36,8 @@ flowchart LR
   G --> H["Solscan Verified +<br/>Decoded Anchor IDL"]
 ```
 
-When `solana-verify` (locally or on OtterSec workers) mounts a repository and runs `cargo build-sbf`, the container's wrapper checks for `lean-svm-verify.toml`:
-- **Present**: parses the target config via `parse-config.py`, enters `lean_project`, runs `lake build <module>` and `lake exe lean-svm build <module> <entrypoint> -o target/deploy/<output_name>.so --certify`, and prints exact and trimmed SHA-256 hashes.
+When `solana-verify` (locally or on OtterSec workers) mounts a repository and runs `cargo build-sbf`, the container's wrapper walks up from the crate directory (`--manifest-path` or `pwd`) to locate `lean-svm-verify.toml`:
+- **Present**: resolves the target via `parse-config.py` (inferring `--library-name` from a Cargo workspace member's `Cargo.toml` when invoked from `programs/<name>`), enters `lean_project`, runs `lake build <module>` and `lake exe lean-svm build <module> <entrypoint> -o target/deploy/<output_name>.so --certify`, and prints exact and trimmed SHA-256 hashes.
 - **Absent**: delegates transparently to `/usr/local/bin/real-cargo-build-sbf "$@"`.
 
 The generated stub files (`Cargo.toml`, `Cargo.lock`, `src/lib.rs`) exist solely to satisfy `solana-verify` pre-flight validation. They are never compiled and contain zero Rust logic.
@@ -228,8 +230,8 @@ lean-svm-verify status \
 | `hash <file>` | Inspect ELF64/sBPF v3 header and compute exact + `solana-verify` trimmed SHA-256 | `--so`, `--json` |
 | `deploy` | First-deploy or upgrade via `BPFLoaderUpgradeable` RPC with live chunk progress bar | `-k/--keypair`, `-u/--rpc`, `--program-id`, `--program-keypair`, `--so`, `--max-data-len`, `--buffer`, `--json` |
 | `verify` | Update OtterSec PDA, submit remote build, poll to `is_verified: true` | `-k/--keypair`, `-u/--rpc`, `--program-id`, `--repo`, `--commit`, `--library-name`, `--base-image`, `--no-poll`, `--json` |
-| `metadata` | Upload Anchor IDL (`zlib` JSON) and/or `security.json` to `ProgM6JCC...` PDAs | `-k/--keypair`, `-u/--rpc`, `--program-id`, `--idl`, `--security`, `--json` |
-| `status` | Query on-chain `ProgramData` slot, trimmed SHA-256, and OtterSec API status | `-u/--rpc`, `--program-id`, `--so`, `--json` |
+| `metadata` | Upload Anchor IDL (`zlib` JSON) and/or `security.json` to `ProgM6JCC...` PDAs | `-k/--keypair`, `-u/--rpc`, `--program-id`, `--library-name`, `--idl`, `--security`, `--json` |
+| `status` | Query on-chain `ProgramData` slot, trimmed SHA-256, local `.so` match, and OtterSec status | `-u/--rpc`, `--program-id`, `--library-name`, `--so`, `--json` |
 
 Global flags & environment variables: `--json` (machine-readable output on all commands), `-v`/`--version`, `-h`/`--help`, `SOLANA_RPC_URL` (for `-u/--rpc`), `SOLANA_KEYPAIR` (for `-k/--keypair`), and `NO_COLOR=1`.
 
@@ -259,7 +261,7 @@ base_image = "ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-5"
 | `lean_version` | No | `"v4.36.0"` | Expected Lean 4 version (checked by `doctor` and container wrapper) |
 | `certify` | No | `true` | Pass `--certify` to `lean-svm` (validates lowering, SSA opts, and codegen refinement; skips unverified peephole) |
 | `base_image` | No | `ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-5` | Pinned Docker image tag used by `build` and `verify` |
-| `program_id` | No | - | Optional default Solana Program ID for `deploy` and `verify` |
+| `program_id` | No | - | Optional default Solana Program ID for `deploy`, `verify`, `metadata`, and `status` |
 
 <details>
 <summary>Multi-program config (<code>[[program]]</code> + Cargo workspace)</summary>
@@ -338,7 +340,7 @@ jobs:
 
 ## Docker Builder Images & Provenance
 
-Published builder tags are immutable once pushed so existing on-chain OtterSec verifications remain permanently reproducible. Every release runs an automated 2-build deterministic smoke test on [`examples/counter/`](examples/counter/) before pushing and attaches SLSA build provenance (`actions/attest-build-provenance`).
+Published builder tags are immutable once pushed so existing on-chain OtterSec verifications remain permanently reproducible. Every release runs an automated 2-build deterministic + multi-program workspace smoke test on [`examples/counter/`](examples/counter/) before pushing and attaches SLSA build provenance (`actions/attest-build-provenance`).
 
 | Image Tag | Lean 4 | Solana CLI | Rust | `solana-verify` | `program-metadata` | Status |
 |---|---|---|---|---|---|---|
@@ -409,7 +411,7 @@ See [`examples/counter/`](examples/counter/) for a self-contained Lean 4 Solana 
 - [lean-svm](https://github.com/aeyakovenko/lean-svm): Native Lean 4 to Solana sBPF v3 optimizing and certifying compiler
 - [solana-verify](https://github.com/solana-foundation/solana-verifiable-build): Solana verifiable build CLI
 - [OtterSec Verify](https://verify.osec.io): Remote reproducible verification service
-- [lean-pqc](https://github.com/oryxonchain/lean-pqc): Mainnet formally verified Falcon-512 Solana verifier
+- [lean-pqc](https://github.com/oryxonchain/lean-pqc): Mainnet formally verified Falcon-512 and SPHINCS+/XMSS Solana verifiers
 
 ## License
 

@@ -52,8 +52,8 @@ lean-svm-verify metadata -k ~/authority.json -u https://api.mainnet-beta.solana.
 | `hash <file>` | Inspect ELF64/sBPF v3 header and print exact + `solana-verify` trimmed SHA-256 |
 | `deploy` | First-deploy or upgrade via `BPFLoaderUpgradeable` RPC with balance check, chunk progress bar, and post-deploy hash verification |
 | `verify` | Update OtterSec PDA (`verifycLy8...`), submit remote build, and poll to `is_verified: true` |
-| `metadata` | Upload Anchor v0.30 IDL (`zlib` JSON) and/or `security.json` to canonical `ProgramMetadata` PDAs |
-| `status` | Inspect live `ProgramData` slot, trimmed SHA-256, and OtterSec status |
+| `metadata` | Upload Anchor v0.30 IDL (`zlib` JSON) and/or `security.json` to canonical `ProgramMetadata` PDAs (auto-resolves `program_id` via `--library-name`) |
+| `status` | Inspect live `ProgramData` slot, trimmed SHA-256, local `.so` match, and OtterSec status (auto-resolves `program_id` via `--library-name`) |
 
 All commands support `--json` for CI/script output and respect `NO_COLOR`, `SOLANA_RPC_URL`, and `SOLANA_KEYPAIR`.
 
