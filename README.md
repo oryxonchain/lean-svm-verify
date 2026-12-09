@@ -11,7 +11,7 @@ Reproducible build, mainnet deployment, and on-chain verification toolchain for 
 
 `lean-svm` compiles pure Lean 4 directly to certified Solana sBPF v3 bytecode (zero Rust, zero C, zero LLVM, zero heap). Solana's verification ecosystem ([solana-verify](https://github.com/solana-foundation/solana-verifiable-build), [OtterSec](https://verify.osec.io), and Solscan) assumes Rust and `cargo build-sbf`. `lean-svm-verify` bridges that gap with four integrated components:
 
-- **Cross-platform CLI (`lean-svm-verify`)**: single Node.js CLI (`init`, `doctor`, `build`, `hash`, `deploy`, `verify`, `metadata`, `status`) that runs identically on macOS, Linux, and Windows without requiring Rust or the native Solana CLI for RPC deploys.
+- **Cross-platform CLI (`lean-svm-verify`)**: single Node.js CLI (`init`, `doctor`, `build`, `hash`, `deploy`, `verify`, `metadata`, `status`) with interactive `init`, `--json` output, live spinners/progress bars, and ELF64/sBPF header inspection. Runs identically on macOS, Linux, and Windows without requiring Rust or the native Solana CLI for RPC deploys.
 - **Reproducible Docker builder (`ghcr.io/oryxonchain/lean-svm-builder`)**: wraps `cargo-build-sbf` with a Python TOML config parser supporting single-program `[build]` and multi-program `[[program]]` repos, subdirectory `lean_project` paths, and `--certify` enforcement.
 - **Reusable GitHub Action (`oryxonchain/lean-svm-verify@v1`)**: runs certified builds and a Lean 4 `Lean.collectAxioms` census (`0 sorry`, `0 native_decide`, strictly `[propext, Classical.choice, Quot.sound]`) in CI.
 - **Starter template ([`examples/counter/`](examples/counter/))**: minimal pure-Lean 4 Solana counter program (`1,192 B` certified sBPF v3 ELF, `0 B` stack, `0 B` heap) with a kernel proof, Anchor v0.30 IDL, and `security.json`.
@@ -79,6 +79,14 @@ rev = "de0effd7627df27fd6d87f55d1af6ae1d15dac5f"
 
 ### 2. Initialize `lean-svm-verify.toml` and verification stubs
 
+Run interactively in a TTY (auto-detects `.lean` modules, `lean-toolchain`, and git remote):
+
+```bash
+lean-svm-verify init
+```
+
+Or pass flags directly for non-interactive / CI usage:
+
 ```bash
 lean-svm-verify init \
   --module Counter \
@@ -115,14 +123,18 @@ lean-svm-verify doctor
 Example output:
 
 ```text
-[PASS] lean-svm-verify.toml: 1 target(s): lean_counter
-[PASS] lean-toolchain (lean_counter): leanprover/lean4:v4.36.0 matches lean_version=v4.36.0
-[PASS] lean-svm commit pin (lean_counter): Pinned to de0effd7627d
-[PASS] lake-manifest.json (lean_counter): Present (lockfile committed for deterministic builds)
-[PASS] compiler certification (lean_counter): certify = true (--certify enabled)
-[PASS] solana-verify stubs: Cargo.toml and Cargo.lock match configured output_name(s)
-[PASS] git working tree: Clean working tree at HEAD=40adbd7
-[PASS] docker daemon: Running (Docker 27.x)
+◆ lean-svm-verify v0.3.0  Reproducibility Diagnostics
+│
+├ Pre-Flight Checks
+│  ✓ lean-svm-verify.toml  1 target(s): lean_counter
+│  ✓ lean-toolchain (lean_counter)  leanprover/lean4:v4.36.0 matches lean_version=v4.36.0
+│  ✓ lean-svm commit pin (lean_counter)  Pinned to de0effd7627d
+│  ✓ lake-manifest.json (lean_counter)  Present (lockfile committed)
+│  ✓ compiler certification (lean_counter)  certify = true (--certify enabled)
+│  ✓ solana-verify stubs  Cargo.toml and Cargo.lock match configured target(s)
+│  ✓ git working tree  Clean working tree at HEAD=5726035
+│  ✓ docker daemon  Running (Docker 27.x)
+└ [READY]  8 passed · 0 warnings · 0 failed
 ```
 
 ### 4. Build the certified sBPF v3 binary
@@ -210,16 +222,16 @@ lean-svm-verify status \
 
 | Command | Description | Key Flags |
 |---|---|---|
-| `init` | Generate `lean-svm-verify.toml`, Cargo stubs, and optional `security.json` | `--module`, `--entrypoint`, `--output-name`, `--lean-project`, `--with-security`, `--force` |
-| `doctor` | Pre-flight reproducibility check on config, toolchain, pin, stubs, git, Docker | `--library-name` |
-| `build` | Compile certified `.so` and output exact + trimmed SHA-256 | `--docker` (default), `--local`, `--library-name`, `--base-image` |
-| `hash <file>` | Compute exact and `solana-verify` trimmed SHA-256 for any ELF `.so` | `--so` |
-| `deploy` | First-deploy or upgrade via `BPFLoaderUpgradeable` RPC | `-k/--keypair`, `-u/--rpc`, `--program-id`, `--program-keypair`, `--so`, `--max-data-len`, `--buffer` |
-| `verify` | Update OtterSec PDA, submit remote build, poll to `is_verified: true` | `-k/--keypair`, `-u/--rpc`, `--program-id`, `--repo`, `--commit`, `--library-name`, `--base-image`, `--no-poll` |
-| `metadata` | Upload Anchor IDL (`zlib` JSON) and/or `security.json` to `ProgM6JCC...` PDAs | `-k/--keypair`, `-u/--rpc`, `--program-id`, `--idl`, `--security` |
-| `status` | Query on-chain `ProgramData` slot, trimmed SHA-256, and OtterSec API status | `-u/--rpc`, `--program-id`, `--so` |
+| `init` | Generate `lean-svm-verify.toml`, Cargo stubs, and optional `security.json` (interactive in TTY) | `--module`, `--entrypoint`, `--output-name`, `--lean-project`, `--with-security`, `--yes`, `--force` |
+| `doctor` | Pre-flight reproducibility check on config, toolchain, pin, stubs, git, Docker | `--library-name`, `--json` |
+| `build` | Compile certified `.so` and output ELF header + exact/trimmed SHA-256 | `--docker` (default), `--local`, `--library-name`, `--base-image`, `--json` |
+| `hash <file>` | Inspect ELF64/sBPF v3 header and compute exact + `solana-verify` trimmed SHA-256 | `--so`, `--json` |
+| `deploy` | First-deploy or upgrade via `BPFLoaderUpgradeable` RPC with live chunk progress bar | `-k/--keypair`, `-u/--rpc`, `--program-id`, `--program-keypair`, `--so`, `--max-data-len`, `--buffer`, `--json` |
+| `verify` | Update OtterSec PDA, submit remote build, poll to `is_verified: true` | `-k/--keypair`, `-u/--rpc`, `--program-id`, `--repo`, `--commit`, `--library-name`, `--base-image`, `--no-poll`, `--json` |
+| `metadata` | Upload Anchor IDL (`zlib` JSON) and/or `security.json` to `ProgM6JCC...` PDAs | `-k/--keypair`, `-u/--rpc`, `--program-id`, `--idl`, `--security`, `--json` |
+| `status` | Query on-chain `ProgramData` slot, trimmed SHA-256, and OtterSec API status | `-u/--rpc`, `--program-id`, `--so`, `--json` |
 
-Environment variable fallbacks: `SOLANA_RPC_URL` (for `-u/--rpc`) and `SOLANA_KEYPAIR` (for `-k/--keypair`).
+Global flags & environment variables: `--json` (machine-readable output on all commands), `-v`/`--version`, `-h`/`--help`, `SOLANA_RPC_URL` (for `-u/--rpc`), `SOLANA_KEYPAIR` (for `-k/--keypair`), and `NO_COLOR=1`.
 
 ---
 

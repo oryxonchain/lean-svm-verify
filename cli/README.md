@@ -46,13 +46,15 @@ lean-svm-verify metadata -k ~/authority.json -u https://api.mainnet-beta.solana.
 
 | Command | Purpose |
 |---|---|
-| `init` | Create `lean-svm-verify.toml`, Cargo stubs (single or multi-program workspace), and optional `security.json` |
-| `doctor` | Pre-flight reproducibility check (toolchain, 40-char `lean-svm` pin, lockfile, stubs, git, Docker) |
-| `build` | Build certified `.so` via Docker or local Lean toolchain and print exact + trimmed SHA-256 |
-| `hash <file>` | Print exact and `solana-verify` trimmed SHA-256 for any `.so` binary |
-| `deploy` | First-deploy or upgrade via `BPFLoaderUpgradeable` RPC with balance check and post-deploy hash verification |
+| `init` | Interactive or flag-driven setup for `lean-svm-verify.toml`, Cargo stubs (single or multi-program workspace), and `security.json` |
+| `doctor` | Pre-flight reproducibility check with inline fix hints (toolchain, 40-char `lean-svm` pin, lockfile, stubs, git, Docker) |
+| `build` | Build certified `.so` via Docker or local Lean toolchain and inspect ELF64/sBPF header + hashes |
+| `hash <file>` | Inspect ELF64/sBPF v3 header and print exact + `solana-verify` trimmed SHA-256 |
+| `deploy` | First-deploy or upgrade via `BPFLoaderUpgradeable` RPC with balance check, chunk progress bar, and post-deploy hash verification |
 | `verify` | Update OtterSec PDA (`verifycLy8...`), submit remote build, and poll to `is_verified: true` |
 | `metadata` | Upload Anchor v0.30 IDL (`zlib` JSON) and/or `security.json` to canonical `ProgramMetadata` PDAs |
 | `status` | Inspect live `ProgramData` slot, trimmed SHA-256, and OtterSec status |
+
+All commands support `--json` for CI/script output and respect `NO_COLOR`, `SOLANA_RPC_URL`, and `SOLANA_KEYPAIR`.
 
 Full documentation, Docker builder details, GitHub Action (`oryxonchain/lean-svm-verify@v1`), and starter template: https://github.com/oryxonchain/lean-svm-verify
