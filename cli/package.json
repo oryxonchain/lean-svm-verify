@@ -1,0 +1,46 @@
+{
+  "name": "lean-svm-verify",
+  "version": "0.2.0",
+  "description": "Cross-platform CLI for building, deploying, and verifying Lean 4 lean-svm Solana programs on OtterSec and Solscan",
+  "type": "module",
+  "bin": {
+    "lean-svm-verify": "./dist/src/index.js"
+  },
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "test": "node --test dist/test/cli.test.js",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "solana",
+    "lean4",
+    "lean-svm",
+    "sbpf",
+    "solana-verify",
+    "ottersec",
+    "formal-verification"
+  ],
+  "author": "oryxonchain",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/oryxonchain/lean-svm-verify.git",
+    "directory": "cli"
+  },
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "dependencies": {
+    "@solana/web3.js": "^1.99.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2"
+  }
+}

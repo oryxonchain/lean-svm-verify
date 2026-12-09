@@ -1,26 +1,98 @@
 name: Build Docker Image
+
 on:
   workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Immutable image tag to publish (e.g. v4.36.0-4)"
+        required: false
+        default: "v4.36.0-4"
+      lean_version:
+        description: "Lean 4 toolchain version"
+        required: false
+        default: "v4.36.0"
   push:
+    branches: [main]
     paths:
-      - 'docker/Dockerfile'
-      - 'scripts/**'
+      - "docker/Dockerfile"
+      - "scripts/**"
+
+env:
+  IMAGE_NAME: ghcr.io/oryxonchain/lean-svm-builder
+
 jobs:
-  build:
+  build-test-push:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/login-action@v3
+
+      - name: Resolve image tag
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.image_tag || 'v4.36.0-4' }}"
+          LEAN_VER="${{ github.event.inputs.lean_version || 'v4.36.0' }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "lean_version=$LEAN_VER" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image locally for smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          load: true
+          tags: ${{ env.IMAGE_NAME }}:smoke
+          build-args: |
+            LEAN_VERSION=${{ steps.meta.outputs.lean_version }}
+
+      - name: Deterministic 2-build smoke test (examples/counter)
+        run: |
+          set -euo pipefail
+          cp -r examples/counter /tmp/smoke1
+          cp -r examples/counter /tmp/smoke2
+
+          docker run --rm -v /tmp/smoke1:/build -w /build ${{ env.IMAGE_NAME }}:smoke \
+            cargo build-sbf --library-name lean_counter
+          docker run --rm -v /tmp/smoke2:/build -w /build ${{ env.IMAGE_NAME }}:smoke \
+            cargo build-sbf --library-name lean_counter
+
+          H1="$(sha256sum /tmp/smoke1/target/deploy/lean_counter.so | awk '{print $1}')"
+          H2="$(sha256sum /tmp/smoke2/target/deploy/lean_counter.so | awk '{print $1}')"
+          echo "Build 1 SHA-256: $H1"
+          echo "Build 2 SHA-256: $H2"
+          test "$H1" = "$H2"
+          echo "PASS: deterministic sBPF v3 build verified inside container"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v5
+
+      - name: Push immutable image tag to GHCR
+        id: push
+        uses: docker/build-push-action@v6
         with:
           context: .
           file: docker/Dockerfile
           push: true
-          tags: ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-3,ghcr.io/oryxonchain/lean-svm-builder:latest
+          tags: |
+            ${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.tag }}
+            ${{ env.IMAGE_NAME }}:latest
+          build-args: |
+            LEAN_VERSION=${{ steps.meta.outputs.lean_version }}
+
+      - name: Generate SLSA build provenance attestation
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true

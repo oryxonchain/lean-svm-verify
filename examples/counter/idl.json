@@ -1,0 +1,29 @@
+{
+  "address": "11111111111111111111111111111111",
+  "metadata": {
+    "name": "lean_counter",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Minimal certified Lean 4 counter program compiled via lean-svm"
+  },
+  "instructions": [
+    {
+      "name": "initialize",
+      "discriminator": [0],
+      "accounts": [{ "name": "counter", "writable": true }],
+      "args": []
+    },
+    {
+      "name": "increment",
+      "discriminator": [1],
+      "accounts": [{ "name": "counter", "writable": true }],
+      "args": []
+    },
+    {
+      "name": "add",
+      "discriminator": [2],
+      "accounts": [{ "name": "counter", "writable": true }],
+      "args": [{ "name": "delta", "type": "u64" }]
+    }
+  ]
+}

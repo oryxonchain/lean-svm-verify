@@ -1,0 +1,7 @@
+node_modules/
+cli/dist/
+target/
+build/
+.lake/
+*.so
+*.log

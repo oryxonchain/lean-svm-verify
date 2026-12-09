@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  cli-and-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check bash script syntax
+        run: |
+          bash -n scripts/cargo-build-sbf-wrapper.sh
+          bash -n scripts/init.sh
+
+      - name: Test Python TOML config parser
+        run: |
+          python3 scripts/parse-config.py --config examples/counter/lean-svm-verify.toml --json
+          ROW="$(python3 scripts/parse-config.py --config examples/counter/lean-svm-verify.toml --library-name lean_counter)"
+          echo "$ROW" | grep -q "^lean_counter	Counter	Counter.entrypoint	.	v4.36.0	true$"
+
+      - name: Build and test CLI
+        working-directory: cli
+        run: |
+          npm install
+          npm run build
+          npm test

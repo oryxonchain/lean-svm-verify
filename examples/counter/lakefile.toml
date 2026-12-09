@@ -1,0 +1,11 @@
+name = "lean_counter"
+version = "0.1.0"
+defaultTargets = ["Counter"]
+
+[[require]]
+name = "lean-svm"
+git = "https://github.com/aeyakovenko/lean-svm.git"
+rev = "de0effd7627df27fd6d87f55d1af6ae1d15dac5f"
+
+[[lean_lib]]
+name = "Counter"

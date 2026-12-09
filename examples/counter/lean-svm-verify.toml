@@ -1,0 +1,8 @@
+[build]
+lean_version = "v4.36.0"
+lean_project = "."
+module = "Counter"
+entrypoint = "Counter.entrypoint"
+output_name = "lean_counter"
+certify = true
+base_image = "ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-4"

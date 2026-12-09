@@ -1,0 +1,109 @@
+name: "Lean SVM Certified Build & Axiom Census"
+description: "Build a Lean 4 lean-svm Solana program with --certify, verify zero sorry/native_decide axioms, and output reproducible ELF hashes"
+author: "oryxonchain"
+
+inputs:
+  config:
+    description: "Path to lean-svm-verify.toml"
+    required: false
+    default: "lean-svm-verify.toml"
+  library-name:
+    description: "Optional output_name for multi-program repos"
+    required: false
+    default: ""
+  axiom-namespace:
+    description: "Lean namespace prefix(es) to check in Lean.collectAxioms (space-separated, leave empty to skip)"
+    required: false
+    default: ""
+  base-image:
+    description: "Docker builder image (set to 'local' to run on host Lean toolchain instead of Docker)"
+    required: false
+    default: "ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-4"
+
+outputs:
+  so-path:
+    description: "Path to the built sBPF v3 .so binary"
+    value: ${{ steps.build.outputs.so_path }}
+  exact-sha256:
+    description: "Exact SHA-256 of the built .so binary"
+    value: ${{ steps.build.outputs.exact_sha256 }}
+  trimmed-sha256:
+    description: "solana-verify trimmed SHA-256 (trailing zero bytes stripped)"
+    value: ${{ steps.build.outputs.trimmed_sha256 }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Build certified sBPF v3 binary
+      id: build
+      shell: bash
+      env:
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_LIBRARY_NAME: ${{ inputs.library-name }}
+        INPUT_BASE_IMAGE: ${{ inputs.base-image }}
+        INPUT_AXIOM_NS: ${{ inputs.axiom-namespace }}
+      run: |
+        set -euo pipefail
+        PARSER="${{ github.action_path }}/scripts/parse-config.py"
+        ARGS=(--config "$INPUT_CONFIG")
+        if [ -n "$INPUT_LIBRARY_NAME" ]; then
+          ARGS+=(--library-name "$INPUT_LIBRARY_NAME")
+        fi
+        ROW="$(python3 "$PARSER" "${ARGS[@]}" | head -n 1)"
+        IFS=$'\t' read -r OUTPUT_NAME MODULE ENTRYPOINT LEAN_PROJECT LEAN_VERSION CERTIFY <<< "$ROW"
+
+        if [ "$INPUT_BASE_IMAGE" = "local" ]; then
+          (
+            cd "$LEAN_PROJECT"
+            [ -f lake-manifest.json ] || lake update
+            lake build "$MODULE"
+            mkdir -p "$GITHUB_WORKSPACE/target/deploy"
+            CMD=(exe lean-svm build "$MODULE" "$ENTRYPOINT" -o "$GITHUB_WORKSPACE/target/deploy/${OUTPUT_NAME}.so")
+            [ "$CERTIFY" = "true" ] && CMD+=(--certify)
+            lake "${CMD[@]}"
+          )
+        else
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/build" \
+            -w /build \
+            "$INPUT_BASE_IMAGE" \
+            cargo build-sbf --library-name "$OUTPUT_NAME"
+        fi
+
+        SO="target/deploy/${OUTPUT_NAME}.so"
+        EXACT_SHA="$(sha256sum "$SO" | awk '{print $1}')"
+        TRIM_SHA="$(python3 -c 'import hashlib,sys; b=open(sys.argv[1],"rb").read().rstrip(b"\x00"); print(hashlib.sha256(b).hexdigest())' "$SO")"
+        echo "so_path=$SO" >> "$GITHUB_OUTPUT"
+        echo "exact_sha256=$EXACT_SHA" >> "$GITHUB_OUTPUT"
+        echo "trimmed_sha256=$TRIM_SHA" >> "$GITHUB_OUTPUT"
+
+        if [ -n "$INPUT_AXIOM_NS" ]; then
+          echo "[lean-svm-verify] Running Lean.collectAxioms census on module $MODULE (prefixes: $INPUT_AXIOM_NS)"
+          CHECK_SCRIPT="/tmp/axiom_census_$$.lean"
+          cat > "$CHECK_SCRIPT" <<EOF
+        import $MODULE
+        import Lean
+        open Lean in
+        #eval show MetaM Unit from do
+          let env ← getEnv
+          let allowed : Std.HashSet Name := Std.HashSet.ofList [\`propext, \`Classical.choice, \`Quot.sound]
+          let prefixes : List String := "$INPUT_AXIOM_NS".splitOn " " |>.filter (!·.isEmpty)
+          let mut checked := 0
+          for (n, info) in env.constants.fold (init := #[]) (fun acc n info => acc.push (n, info)) do
+            let s := n.toString
+            if prefixes.any (fun p => s.startsWith p) then
+              if let .thmInfo _ := info then
+                checked := checked + 1
+                let extra := (← collectAxioms n).toList.filter (!allowed.contains ·)
+                if !extra.isEmpty then
+                  throwError s!"Disallowed axioms in {n}: {extra}"
+          IO.println s!"PASS: axiom census verified {checked} theorems (strictly [propext, Classical.choice, Quot.sound])"
+        EOF
+          if [ "$INPUT_BASE_IMAGE" = "local" ]; then
+            (cd "$LEAN_PROJECT" && lake env lean "$CHECK_SCRIPT")
+          else
+            docker run --rm -v "$GITHUB_WORKSPACE:/build" -v "$CHECK_SCRIPT:/tmp/census.lean:ro" \
+              -w "/build/$LEAN_PROJECT" "$INPUT_BASE_IMAGE" lake env lean /tmp/census.lean
+          fi
+          rm -f "$CHECK_SCRIPT"
+        fi
