@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.0 (2026-12-09)
+
+- Upgraded CLI UI/UX (`cli/src/ui.ts`): TTY-aware ANSI color rails, live braille spinners, elapsed timers, chunk upload progress bars, structured key-value cards, and actionable fix hints in `doctor`.
+- Added interactive guided `lean-svm-verify init` wizard in TTY mode (auto-detects `.lean` modules, `lean-toolchain`, and git remote URL).
+- Added `--json` machine-readable output across all commands (`init`, `doctor`, `build`, `hash`, `deploy`, `verify`, `metadata`, `status`) and `-v`/`--version`.
+- Added ELF64 / sBPF header inspection (`ELF64 LE`, machine type, `sBPF v3` flags) to `hash` and `build`.
+- Lazy-loaded `@solana/web3.js` for fast startup on offline commands and suppressed upstream Node 22 `DEP0040` punycode warnings.
+- Expanded CLI test suite to 9 unit + subprocess E2E tests covering `examples/counter/`.
+
 ## v0.2.0 / `v4.36.0-4` (2026-12-09)
 
 - Added cross-platform TypeScript CLI (`lean-svm-verify`: `init`, `doctor`, `build`, `hash`, `deploy`, `verify`, `metadata`, `status`) with zero Solana CLI dependency for RPC deploy/upgrade/verification.

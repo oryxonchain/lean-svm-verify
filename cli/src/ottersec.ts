@@ -6,6 +6,7 @@ import {
   TransactionInstruction,
 } from "@solana/web3.js";
 import { deriveProgramDataPda, loadKeypair } from "./solana.js";
+import { c, kvCard, section, startSpinner } from "./ui.js";
 
 export const OTTER_VERIFY_PROGRAM_ID = new PublicKey("verifycLy8mB96wd9wqq3WDXQwM4oU6r42Th37Db9fC");
 export const SOLANA_VERIFY_CLI_VERSION = "0.6.1";
@@ -65,6 +66,7 @@ export interface VerifyRemoteOptions {
   libraryName: string;
   baseImage: string;
   noPoll?: boolean;
+  silent?: boolean;
   apiBase?: string;
 }
 
@@ -78,6 +80,7 @@ export interface VerifyRemoteResult {
 }
 
 export async function verifyOnOtterSec(opts: VerifyRemoteOptions): Promise<VerifyRemoteResult> {
+  const silent = Boolean(opts.silent);
   const apiBase = (opts.apiBase || "https://verify.osec.io").replace(/\/$/, "");
   const signer = loadKeypair(opts.keypairPath);
   const programId = new PublicKey(opts.programId);
@@ -92,6 +95,19 @@ export async function verifyOnOtterSec(opts: VerifyRemoteOptions): Promise<Verif
   const pda = deriveOtterPda(signer.publicKey, programId);
   const existing = await connection.getAccountInfo(pda, "confirmed");
 
+  if (!silent) {
+    section("OtterSec Remote Verification");
+    kvCard([
+      ["Program ID", c.cyan(programId.toBase58())],
+      ["Signer", signer.publicKey.toBase58()],
+      ["Deployed Slot", deployedSlot.toString()],
+      ["Repository", `${opts.gitUrl} @ ${c.bold(opts.commit)}`],
+      ["Base Image", opts.baseImage],
+      ["Otter PDA", pda.toBase58()],
+    ]);
+  }
+
+  const spPda = startSpinner(existing ? "Updating on-chain OtterSec PDA" : "Initializing on-chain OtterSec PDA", silent);
   const ixData = buildOtterVerifyIxData({
     isUpdate: Boolean(existing),
     gitUrl: opts.gitUrl,
@@ -112,13 +128,6 @@ export async function verifyOnOtterSec(opts: VerifyRemoteOptions): Promise<Verif
     data: ixData,
   });
 
-  console.log(`Program:       ${programId.toBase58()}`);
-  console.log(`Signer:        ${signer.publicKey.toBase58()}`);
-  console.log(`Deployed slot: ${deployedSlot.toString()}`);
-  console.log(`Repo:          ${opts.gitUrl} @ ${opts.commit}`);
-  console.log(`Base image:    ${opts.baseImage}`);
-  console.log(`Otter PDA:     ${pda.toBase58()}`);
-
   const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
   const tx = new Transaction({ feePayer: signer.publicKey, recentBlockhash: blockhash }).add(ix);
   tx.sign(signer);
@@ -128,11 +137,12 @@ export async function verifyOnOtterSec(opts: VerifyRemoteOptions): Promise<Verif
     "confirmed"
   );
   if (conf.value.err) {
+    spPda.fail("OtterSec PDA transaction failed");
     throw new Error(`OtterSec PDA update failed: ${JSON.stringify(conf.value.err)}`);
   }
-  console.log(`PDA updated TX: ${pdaTx}`);
+  spPda.succeed(`OtterSec PDA updated (${pdaTx.slice(0, 16)}...)`);
 
-  console.log(`Submitting remote build to ${apiBase}/verify-with-signer ...`);
+  const spSubmit = startSpinner(`Submitting job to ${apiBase}/verify-with-signer`, silent);
   const resp = await fetch(`${apiBase}/verify-with-signer`, {
     method: "POST",
     headers: {
@@ -148,36 +158,44 @@ export async function verifyOnOtterSec(opts: VerifyRemoteOptions): Promise<Verif
   });
   const text = await resp.text();
   if (!resp.ok) {
+    spSubmit.fail(`OtterSec HTTP ${resp.status}`);
     throw new Error(`OtterSec HTTP ${resp.status}: ${text}`);
   }
   const parsed = JSON.parse(text);
   const requestId: string | undefined = parsed.request_id;
+  spSubmit.succeed(requestId ? `Build queued (job ${requestId})` : "Build queued");
+
   if (!requestId || opts.noPoll) {
-    console.log(`Submitted: ${text}`);
     return { pda: pda.toBase58(), pdaTx, requestId };
   }
 
-  console.log(`Job URL:  ${apiBase}/job/${requestId}`);
-  console.log(`Logs URL: ${apiBase}/logs/${requestId}`);
-  console.log("Polling OtterSec job status...");
+  if (!silent) {
+    kvCard([
+      ["Job URL", c.cyan(`${apiBase}/job/${requestId}`)],
+      ["Logs URL", c.cyan(`${apiBase}/logs/${requestId}`)],
+    ]);
+  }
 
+  const spPoll = startSpinner(`Building inside ${opts.baseImage} (poll #1)`, silent);
   for (let i = 0; i < 90; i++) {
     await new Promise((r) => setTimeout(r, 10_000));
     const jobRes = await fetch(`${apiBase}/job/${requestId}`, {
       headers: { "User-Agent": `solana-verify/${SOLANA_VERIFY_CLI_VERSION}` },
     });
     const job = (await jobRes.json()) as any;
-    console.log(`  [poll ${i + 1}] status=${job.status} ${job.message || ""}`.trimEnd());
+    spPoll.update(`Remote verification ${job.status} (poll #${i + 1})`);
     if (job.status === "completed" || job.status === "failed") {
       const statusRes = await fetch(`${apiBase}/status/${programId.toBase58()}`);
       const statusJson = (await statusRes.json()) as any;
       if (job.status !== "completed" || !statusJson.is_verified) {
+        spPoll.fail("Verification mismatch");
         const logRes = await fetch(`${apiBase}/logs/${requestId}`);
         const logTail = (await logRes.text()).slice(-3000);
         throw new Error(
           `OtterSec verification failed (is_verified=${statusJson.is_verified}, on_chain=${statusJson.on_chain_hash}, built=${statusJson.executable_hash}).\n--- Log tail ---\n${logTail}`
         );
       }
+      spPoll.succeed(`Verified on OtterSec (hash ${statusJson.on_chain_hash.slice(0, 16)}...)`);
       return {
         pda: pda.toBase58(),
         pdaTx,
@@ -188,5 +206,6 @@ export async function verifyOnOtterSec(opts: VerifyRemoteOptions): Promise<Verif
       };
     }
   }
+  spPoll.fail("Timed out waiting for OtterSec job");
   throw new Error(`Timed out waiting for OtterSec job ${requestId}`);
 }

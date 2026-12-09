@@ -14,6 +14,7 @@ export interface DoctorCheck {
   name: string;
   status: CheckStatus;
   detail: string;
+  hint?: string;
 }
 
 function tryExec(cmd: string, args: string[], cwd: string): { ok: boolean; stdout: string } {
@@ -32,7 +33,6 @@ function tryExec(cmd: string, args: string[], cwd: string): { ok: boolean; stdou
 export function runDoctor(cwd: string, libraryName?: string): { checks: DoctorCheck[]; ok: boolean } {
   const checks: DoctorCheck[] = [];
 
-  // 1. lean-svm-verify.toml
   let cfg;
   try {
     cfg = loadVerifyConfig(cwd);
@@ -46,6 +46,7 @@ export function runDoctor(cwd: string, libraryName?: string): { checks: DoctorCh
       name: "lean-svm-verify.toml",
       status: "fail",
       detail: err.message,
+      hint: "Run `lean-svm-verify init` to generate lean-svm-verify.toml and stubs.",
     });
     return { checks, ok: false };
   }
@@ -55,13 +56,13 @@ export function runDoctor(cwd: string, libraryName?: string): { checks: DoctorCh
   for (const target of targets) {
     const projDir = resolve(cwd, target.leanProject);
 
-    // 2. lean-toolchain vs lean_version
     const tc = readLeanToolchain(projDir);
     if (!tc) {
       checks.push({
         name: `lean-toolchain (${target.outputName})`,
         status: "fail",
         detail: `Missing lean-toolchain in ${target.leanProject}`,
+        hint: `Write "leanprover/lean4:${target.leanVersion}" to ${target.leanProject}/lean-toolchain`,
       });
     } else {
       const cleanCfgVer = target.leanVersion.replace(/^v/, "");
@@ -72,10 +73,10 @@ export function runDoctor(cwd: string, libraryName?: string): { checks: DoctorCh
         detail: matches
           ? `${tc} matches lean_version=${target.leanVersion}`
           : `${tc} differs from lean_version=${target.leanVersion}`,
+        hint: matches ? undefined : "Align lean_version in lean-svm-verify.toml with lean-toolchain.",
       });
     }
 
-    // 3. lean-svm commit pin
     const pin = checkLeanSvmPin(projDir);
     if (!pin.found) {
       checks.push({
@@ -87,7 +88,8 @@ export function runDoctor(cwd: string, libraryName?: string): { checks: DoctorCh
       checks.push({
         name: `lean-svm commit pin (${target.outputName})`,
         status: "fail",
-        detail: `Unpinned rev='${pin.rev ?? ""}'. Pin to an exact 40-char commit SHA for reproducible verification.`,
+        detail: `Unpinned rev='${pin.rev ?? ""}'`,
+        hint: "Pin lean-svm in lakefile.toml to an exact 40-char commit SHA before verifying.",
       });
     } else {
       checks.push({
@@ -97,34 +99,30 @@ export function runDoctor(cwd: string, libraryName?: string): { checks: DoctorCh
       });
     }
 
-    // 4. lake-manifest.json
     const manifestExists = existsSync(resolve(projDir, "lake-manifest.json"));
     checks.push({
       name: `lake-manifest.json (${target.outputName})`,
       status: manifestExists ? "pass" : "warn",
-      detail: manifestExists
-        ? "Present (lockfile committed for deterministic builds)"
-        : "Missing. Run `lake update` and commit lake-manifest.json for strict reproducibility.",
+      detail: manifestExists ? "Present (lockfile committed)" : "Missing lockfile",
+      hint: manifestExists ? undefined : "Run `lake update` and commit lake-manifest.json.",
     });
 
-    // 5. certify flag
     checks.push({
       name: `compiler certification (${target.outputName})`,
       status: target.certify ? "pass" : "warn",
-      detail: target.certify
-        ? "certify = true (--certify enabled)"
-        : "certify = false (peephole pass enabled; set certify = true for certified builds)",
+      detail: target.certify ? "certify = true (--certify enabled)" : "certify = false (peephole enabled)",
+      hint: target.certify ? undefined : "Set `certify = true` in lean-svm-verify.toml for certified sBPF output.",
     });
   }
 
-  // 6. Rust verification stubs
   const cargoTomlPath = resolve(cwd, "Cargo.toml");
   const cargoLockPath = resolve(cwd, "Cargo.lock");
   if (!existsSync(cargoTomlPath) || !existsSync(cargoLockPath)) {
     checks.push({
       name: "solana-verify stubs",
       status: "fail",
-      detail: "Missing Cargo.toml or Cargo.lock. Run `lean-svm-verify init`.",
+      detail: "Missing Cargo.toml or Cargo.lock",
+      hint: "Run `lean-svm-verify init` to generate verification stubs.",
     });
   } else {
     const cargoText = readFileSync(cargoTomlPath, "utf-8");
@@ -136,18 +134,19 @@ export function runDoctor(cwd: string, libraryName?: string): { checks: DoctorCh
       status: missingNames.length === 0 ? "pass" : "fail",
       detail:
         missingNames.length === 0
-          ? "Cargo.toml and Cargo.lock match configured output_name(s)"
-          : `Cargo.toml missing target(s): ${missingNames.join(", ")}. Re-run 'lean-svm-verify init'.`,
+          ? "Cargo.toml and Cargo.lock match configured target(s)"
+          : `Cargo.toml missing target(s): ${missingNames.join(", ")}`,
+      hint: missingNames.length === 0 ? undefined : "Run `lean-svm-verify init` to regenerate matching stubs.",
     });
   }
 
-  // 7. Git state (clean working tree & remote)
   const gitStatus = tryExec("git", ["status", "--porcelain"], cwd);
   if (!gitStatus.ok) {
     checks.push({
       name: "git repository",
       status: "warn",
-      detail: "Not a git repository (OtterSec remote verification requires a public GitHub repo)",
+      detail: "Not a git repository",
+      hint: "OtterSec remote verification requires a public GitHub repository.",
     });
   } else {
     const dirty = gitStatus.stdout.length > 0;
@@ -156,19 +155,18 @@ export function runDoctor(cwd: string, libraryName?: string): { checks: DoctorCh
       name: "git working tree",
       status: dirty ? "warn" : "pass",
       detail: dirty
-        ? `Uncommitted changes present (HEAD=${sha.stdout || "none"}). Commit and push before remote verify.`
+        ? `Uncommitted changes present (HEAD=${sha.stdout || "none"})`
         : `Clean working tree at HEAD=${sha.stdout}`,
+      hint: dirty ? "Commit and push before running `lean-svm-verify verify`." : undefined,
     });
   }
 
-  // 8. Docker availability
   const docker = tryExec("docker", ["info", "--format", "{{.ServerVersion}}"], cwd);
   checks.push({
     name: "docker daemon",
     status: docker.ok ? "pass" : "warn",
-    detail: docker.ok
-      ? `Running (Docker ${docker.stdout})`
-      : "Docker not available locally (required for local container builds; not required for --local builds or remote OtterSec verification)",
+    detail: docker.ok ? `Running (Docker ${docker.stdout})` : "Not running locally",
+    hint: docker.ok ? undefined : "Start Docker for local container builds, or use `lean-svm-verify build --local`.",
   });
 
   const ok = checks.every((c) => c.status !== "fail");

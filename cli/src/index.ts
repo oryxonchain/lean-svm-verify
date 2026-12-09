@@ -1,7 +1,15 @@
 #!/usr/bin/env node
+// Suppress upstream @solana/web3.js -> tr46 punycode DEP0040 noise on Node 22+
+const origEmitWarning = process.emitWarning.bind(process);
+(process as any).emitWarning = (warning: any, ...args: any[]) => {
+  const code = typeof args[1] === "string" ? args[1] : warning?.code;
+  if (code === "DEP0040") return;
+  return (origEmitWarning as any)(warning, ...args);
+};
+
 import { execFileSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { basename, resolve } from "node:path";
 import { runBuild } from "./build.js";
 import {
   DEFAULT_BUILDER_IMAGE,
@@ -11,18 +19,45 @@ import {
 import { runDoctor } from "./doctor.js";
 import { hashElfFile } from "./hash.js";
 import { uploadProgramMetadata } from "./metadata.js";
-import { verifyOnOtterSec } from "./ottersec.js";
-import { deployOrUpgradeProgram, inspectOnChainProgram } from "./solana.js";
 import {
   detectDefaultLeanVersion,
   generateStubs,
   renderVerifyConfigToml,
 } from "./stubs.js";
+import {
+  CLI_VERSION,
+  banner,
+  c,
+  formatBytes,
+  formatDuration,
+  isInteractive,
+  kvCard,
+  printError,
+  promptConfirm,
+  promptText,
+  railEnd,
+  railLine,
+  section,
+  startSpinner,
+  statusLine,
+} from "./ui.js";
 
 function parseArgs(argv: string[]): { cmd: string; positionals: string[]; flags: Record<string, string | boolean> } {
   const cmd = argv[0] || "help";
   const positionals: string[] = [];
   const flags: Record<string, string | boolean> = {};
+  const boolFlags = new Set([
+    "help",
+    "version",
+    "json",
+    "local",
+    "docker",
+    "no-certify",
+    "with-security",
+    "force",
+    "no-poll",
+    "yes",
+  ]);
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith("--")) {
@@ -32,18 +67,18 @@ function parseArgs(argv: string[]): { cmd: string; positionals: string[]; flags:
       } else {
         const key = a.slice(2);
         const next = argv[i + 1];
-        if (next && !next.startsWith("-")) {
+        if (!boolFlags.has(key) && next && !next.startsWith("-")) {
           flags[key] = next;
           i++;
         } else {
           flags[key] = true;
         }
       }
-    } else if (a === "-k" || a === "-u" || a === "-h") {
-      const map: Record<string, string> = { "-k": "keypair", "-u": "rpc", "-h": "help" };
+    } else if (a === "-k" || a === "-u" || a === "-h" || a === "-v") {
+      const map: Record<string, string> = { "-k": "keypair", "-u": "rpc", "-h": "help", "-v": "version" };
       const key = map[a];
-      if (key === "help") {
-        flags.help = true;
+      if (key === "help" || key === "version") {
+        flags[key] = true;
       } else if (argv[i + 1]) {
         flags[key] = argv[i + 1];
         i++;
@@ -96,41 +131,51 @@ function detectGitCommit(cwd: string): string | undefined {
   }
 }
 
+function guessLeanModule(cwd: string): string {
+  try {
+    const leanFiles = readdirSync(cwd).filter((f) => f.endsWith(".lean") && f !== "lakefile.lean");
+    if (leanFiles.length > 0) return leanFiles[0].replace(/\.lean$/, "");
+  } catch {}
+  return "Main";
+}
+
 function printHelp(): void {
-  console.log(`lean-svm-verify v0.2.0 -- Build, deploy, and verify Lean 4 Solana programs
-
-Usage:
-  lean-svm-verify <command> [options]
-
-Commands:
-  init       Generate lean-svm-verify.toml (if missing) and Cargo verification stubs
-             Options: --module <Mod> --entrypoint <Mod.fn> --output-name <name>
-                      --lean-project <dir> --with-security --project-url <url> --contacts <str>
-  doctor     Validate config, toolchain pin, lockfile, stubs, git state, and Docker
-             Options: --library-name <name>
-  build      Build certified sBPF v3 .so and print exact + trimmed SHA-256
-             Options: --docker (default) | --local, --library-name <name>, --base-image <img>
-  hash       Print exact and solana-verify trimmed SHA-256 for any .so file
-             Usage: lean-svm-verify hash <path/to/program.so>
-  deploy     First-deploy or upgrade a program over RPC (BPFLoaderUpgradeable)
-             Options: -k/--keypair <file> -u/--rpc <url> [--program-id <pubkey>]
-                      [--program-keypair <file>] [--so <file>] [--library-name <name>]
-                      [--max-data-len <bytes>] [--buffer <pubkey>]
-  verify     Update OtterSec PDA and submit remote reproducible verification job
-             Options: -k/--keypair <file> -u/--rpc <url> --program-id <pubkey>
-                      [--repo <url>] [--commit <sha>] [--library-name <name>]
-                      [--base-image <img>] [--no-poll]
-  metadata   Upload Anchor IDL and/or security.json to canonical ProgramMetadata PDAs
-             Options: -k/--keypair <file> -u/--rpc <url> --program-id <pubkey>
-                      [--idl <file>] [--security <file>]
-  status     Inspect on-chain ProgramData slot, trimmed SHA-256, and OtterSec status
-             Options: -u/--rpc <url> --program-id <pubkey> [--so <file>]
-`);
+  banner("Lean 4 -> certified sBPF v3 -> Solana mainnet");
+  section("Usage");
+  railLine(`${c.cyan("lean-svm-verify")} ${c.bold("<command>")} ${c.dim("[options]")}`);
+  console.log(c.dim("│"));
+  section("Commands");
+  kvCard([
+    [c.cyan("init"), "Generate lean-svm-verify.toml and Cargo verification stubs (interactive in TTY)"],
+    [c.cyan("doctor"), "Validate config, Lean toolchain, 40-char pin, lockfile, stubs, git, and Docker"],
+    [c.cyan("build"), "Compile certified sBPF v3 .so (--docker default | --local) and print hashes"],
+    [c.cyan("hash <file>"), "Inspect ELF64/sBPF header and compute exact + solana-verify trimmed SHA-256"],
+    [c.cyan("deploy"), "First-deploy or upgrade directly over Solana RPC (BPFLoaderUpgradeable)"],
+    [c.cyan("verify"), "Update OtterSec PDA and run remote reproducible build verification"],
+    [c.cyan("metadata"), "Upload Anchor v0.30 IDL and/or security.json to canonical ProgramMetadata PDAs"],
+    [c.cyan("status"), "Inspect on-chain ProgramData slot, trimmed SHA-256, and OtterSec status"],
+  ]);
+  console.log(c.dim("│"));
+  section("Global Options");
+  kvCard([
+    [c.dim("--json"), "Emit machine-readable JSON output (zero ANSI noise)"],
+    [c.dim("-v, --version"), "Print CLI version"],
+    [c.dim("-h, --help"), "Show this reference"],
+    [c.dim("ENV"), "SOLANA_RPC_URL (for -u/--rpc), SOLANA_KEYPAIR (for -k/--keypair), NO_COLOR=1"],
+  ]);
+  railEnd(`Docs: ${c.cyan("https://github.com/oryxonchain/lean-svm-verify")}`);
 }
 
 async function main(): Promise<void> {
   const cwd = process.cwd();
   const { cmd, positionals, flags } = parseArgs(process.argv.slice(2));
+  const jsonMode = Boolean(flags.json);
+
+  if (cmd === "--version" || cmd === "-v" || flags.version) {
+    if (jsonMode) console.log(JSON.stringify({ name: "lean-svm-verify", version: CLI_VERSION }));
+    else console.log(CLI_VERSION);
+    return;
+  }
 
   if (cmd === "help" || cmd === "--help" || cmd === "-h" || flags.help) {
     printHelp();
@@ -139,18 +184,45 @@ async function main(): Promise<void> {
 
   if (cmd === "init") {
     const cfgPath = resolve(cwd, "lean-svm-verify.toml");
+    let createdConfig = false;
+    let withSecurity = Boolean(flags["with-security"]);
+    let projectUrl = strFlag(flags, "project-url");
+    let contacts = strFlag(flags, "contacts");
+
+    if (!jsonMode) banner("Initialize Verification Workspace");
+
     if (!existsSync(cfgPath)) {
-      const mod = strFlag(flags, "module");
-      const entry = strFlag(flags, "entrypoint");
-      const outName = strFlag(flags, "output-name");
+      let mod = strFlag(flags, "module");
+      let entry = strFlag(flags, "entrypoint");
+      let outName = strFlag(flags, "output-name");
+      let leanProject = strFlag(flags, "lean-project") || ".";
+      let leanVersion = strFlag(flags, "lean-version") || detectDefaultLeanVersion(cwd, leanProject);
+      let certify = flags["no-certify"] ? false : true;
+
+      if ((!mod || !entry || !outName) && isInteractive() && !flags.yes && !jsonMode) {
+        section("Project Configuration");
+        const guessedMod = guessLeanModule(cwd);
+        const guessedName = basename(cwd).toLowerCase().replace(/[^a-z0-9_]/g, "_") || "lean_program";
+        mod = mod || (await promptText("Lean module name", guessedMod));
+        entry = entry || (await promptText("Entrypoint symbol", `${mod}.entrypoint`));
+        outName = outName || (await promptText("Output binary name (.so)", guessedName));
+        leanProject = await promptText("Lean project directory", leanProject);
+        leanVersion = detectDefaultLeanVersion(cwd, leanProject);
+        certify = await promptConfirm("Enable lean-svm --certify?", true);
+        if (!withSecurity) {
+          withSecurity = await promptConfirm("Generate starter security.json?", true);
+        }
+        if (withSecurity && !projectUrl) {
+          projectUrl = await promptText("Repository URL", detectGitUrl(cwd) || "https://github.com/your-org/your-repo");
+        }
+      }
+
       if (!mod || !entry || !outName) {
         throw new Error(
-          "lean-svm-verify.toml not found. Create it first or pass --module, --entrypoint, and --output-name."
+          "lean-svm-verify.toml not found. Pass --module, --entrypoint, and --output-name (or run interactively in a TTY)."
         );
       }
-      const leanProject = strFlag(flags, "lean-project") || ".";
-      const leanVersion = strFlag(flags, "lean-version") || detectDefaultLeanVersion(cwd, leanProject);
-      const certify = flags["no-certify"] ? false : true;
+
       writeFileSync(
         cfgPath,
         renderVerifyConfigToml({
@@ -163,27 +235,54 @@ async function main(): Promise<void> {
         }),
         "utf-8"
       );
-      console.log("Created lean-svm-verify.toml");
+      createdConfig = true;
     }
 
     const cfg = loadVerifyConfig(cwd);
     const written = generateStubs(cwd, cfg, {
-      withSecurity: Boolean(flags["with-security"]),
-      projectUrl: strFlag(flags, "project-url"),
-      contacts: strFlag(flags, "contacts"),
+      withSecurity,
+      projectUrl,
+      contacts,
       force: Boolean(flags.force),
     });
-    console.log(`Generated: ${written.join(", ")}`);
-    console.log("Next: commit the generated stubs and run `lean-svm-verify doctor`.");
+    if (createdConfig) written.unshift("lean-svm-verify.toml");
+
+    if (jsonMode) {
+      console.log(JSON.stringify({ ok: true, files: written, programs: cfg.programs }, null, 2));
+      return;
+    }
+
+    section("Generated Files");
+    for (const f of written) {
+      railLine(`${c.green("+")} ${f}`);
+    }
+    railEnd(`Ready. Next: run ${c.cyan("lean-svm-verify doctor")}`);
     return;
   }
 
   if (cmd === "doctor") {
     const { checks, ok } = runDoctor(cwd, strFlag(flags, "library-name"));
-    for (const c of checks) {
-      const tag = c.status === "pass" ? "[PASS]" : c.status === "warn" ? "[WARN]" : "[FAIL]";
-      console.log(`${tag} ${c.name}: ${c.detail}`);
+    const passed = checks.filter((x) => x.status === "pass").length;
+    const warned = checks.filter((x) => x.status === "warn").length;
+    const failed = checks.filter((x) => x.status === "fail").length;
+
+    if (jsonMode) {
+      console.log(JSON.stringify({ ok, summary: { passed, warned, failed }, checks }, null, 2));
+      if (!ok) process.exit(1);
+      return;
     }
+
+    banner("Reproducibility Diagnostics");
+    section("Pre-Flight Checks");
+    for (const item of checks) {
+      statusLine(item.status, item.name, item.detail, item.hint);
+    }
+    const badge = ok ? c.bgGreen("READY") : c.bgRed("ACTION REQUIRED");
+    railEnd(
+      `${badge}  ${c.green(`${passed} passed`)} · ${c.amber(`${warned} warnings`)} · ${
+        failed > 0 ? c.red(`${failed} failed`) : c.dim("0 failed")
+      }`
+    );
     if (!ok) process.exit(1);
     return;
   }
@@ -191,11 +290,24 @@ async function main(): Promise<void> {
   if (cmd === "hash") {
     const soPath = positionals[0] || strFlag(flags, "so");
     if (!soPath) throw new Error("Usage: lean-svm-verify hash <path/to/program.so>");
-    const h = hashElfFile(resolve(cwd, soPath));
-    console.log(`File:        ${soPath}`);
-    console.log(`Size:        ${h.size} bytes (trimmed: ${h.trimmedSize} bytes)`);
-    console.log(`Exact SHA:   ${h.exactSha256}`);
-    console.log(`Trimmed SHA: ${h.trimmedSha256}`);
+    const absPath = resolve(cwd, soPath);
+    const h = hashElfFile(absPath);
+
+    if (jsonMode) {
+      console.log(JSON.stringify({ file: absPath, ...h }, null, 2));
+      return;
+    }
+
+    banner("ELF Binary Inspector");
+    section(basename(absPath));
+    kvCard([
+      ["Path", absPath],
+      ["Format", `${h.header.elfClass} ${h.header.endianness} · ${h.header.machineName} · ${c.green(h.header.sbpfVersion)}`],
+      ["Size", `${formatBytes(h.size)} ${c.dim(`(trimmed: ${h.trimmedSize} B)`)}`],
+      ["Exact SHA-256", h.exactSha256],
+      ["Trimmed SHA-256", c.greenBold(h.trimmedSha256)],
+    ]);
+    railEnd(`Matches ${c.dim("solana-verify get-executable-hash")} and OtterSec`);
     return;
   }
 
@@ -203,16 +315,63 @@ async function main(): Promise<void> {
     const cfg = loadVerifyConfig(cwd);
     const target = selectProgram(cfg, strFlag(flags, "library-name"));
     const mode: "local" | "docker" = flags.local ? "local" : "docker";
-    const res = runBuild({
-      cwd,
-      target,
-      mode,
-      baseImage: strFlag(flags, "base-image"),
-    });
-    console.log(`Built:       ${res.soPath}`);
-    console.log(`Size:        ${res.hashes.size} bytes`);
-    console.log(`Exact SHA:   ${res.hashes.exactSha256}`);
-    console.log(`Trimmed SHA: ${res.hashes.trimmedSha256}`);
+    const image = strFlag(flags, "base-image") || target.baseImage;
+
+    if (!jsonMode) {
+      banner(mode === "docker" ? "Reproducible Docker Build" : "Local Certified Lean Build");
+      section(target.outputName);
+      kvCard([
+        ["Module", `${target.module} :: ${target.entrypoint}`],
+        ["Project Dir", target.leanProject],
+        ["Certify", target.certify ? c.green("enabled (--certify)") : c.amber("disabled")],
+        ["Backend", mode === "docker" ? c.cyan(image) : "host lake / lean-svm"],
+      ]);
+    }
+
+    const sp = startSpinner(
+      mode === "docker" ? `Compiling inside ${image}` : `Building ${target.module} via lake`,
+      jsonMode
+    );
+    let res;
+    try {
+      res = runBuild({
+        cwd,
+        target,
+        mode,
+        baseImage: image,
+        silent: true,
+      });
+      sp.succeed(`Built ${target.outputName}.so (${formatBytes(res.hashes.size)})`);
+    } catch (err) {
+      sp.fail("Build failed");
+      throw err;
+    }
+
+    if (jsonMode) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            mode,
+            target: target.outputName,
+            soPath: res.soPath,
+            durationMs: res.durationMs,
+            ...res.hashes,
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+
+    kvCard([
+      ["Output", res.soPath],
+      ["Format", `${res.hashes.header.elfClass} ${res.hashes.header.sbpfVersion}`],
+      ["Exact SHA-256", res.hashes.exactSha256],
+      ["Trimmed SHA-256", c.greenBold(res.hashes.trimmedSha256)],
+    ]);
+    railEnd(`${c.bgGreen("BUILT")}  completed in ${formatDuration(res.durationMs)}`);
     return;
   }
 
@@ -231,6 +390,9 @@ async function main(): Promise<void> {
       soPath = resolve(cwd, soPath);
     }
 
+    if (!jsonMode) banner("Solana Mainnet / RPC Deploy");
+
+    const { deployOrUpgradeProgram } = await import("./solana.js");
     const summary = await deployOrUpgradeProgram({
       rpcUrl,
       keypairPath: resolve(cwd, keypairPath),
@@ -241,14 +403,38 @@ async function main(): Promise<void> {
         : undefined,
       maxDataLen: strFlag(flags, "max-data-len") ? Number(strFlag(flags, "max-data-len")) : undefined,
       reuseBuffer: strFlag(flags, "buffer"),
+      silent: jsonMode,
     });
 
-    console.log("\n=== DEPLOY SUMMARY ===");
-    console.log(`Program ID:          ${summary.programId}`);
-    console.log(`Deployed Slot:       ${summary.deployedSlot.toString()}`);
-    console.log(`Exact SHA Match:     ${summary.exactMatch} (${summary.onChainExactSha256})`);
-    console.log(`Trimmed SHA Match:   ${summary.trimmedMatch} (${summary.onChainTrimmedSha256})`);
-    console.log(`Solscan:             https://solscan.io/account/${summary.programId}`);
+    if (jsonMode) {
+      console.log(
+        JSON.stringify(
+          {
+            ...summary,
+            deployedSlot: summary.deployedSlot.toString(),
+          },
+          null,
+          2
+        )
+      );
+      if (!summary.exactMatch || !summary.trimmedMatch) process.exit(1);
+      return;
+    }
+
+    section("Settled On-Chain State");
+    kvCard([
+      ["Program ID", c.cyanBold(summary.programId)],
+      ["Deployed Slot", summary.deployedSlot.toString()],
+      ["Transaction", summary.signature],
+      ["Exact Match", summary.exactMatch ? c.green("MATCH") : c.red("MISMATCH")],
+      ["Trimmed Match", summary.trimmedMatch ? c.green("MATCH") : c.red("MISMATCH")],
+      ["Solscan", c.cyan(`https://solscan.io/account/${summary.programId}`)],
+    ]);
+    railEnd(
+      summary.exactMatch && summary.trimmedMatch
+        ? `${c.bgGreen("DEPLOYED")}  Next: push git commit and run ${c.cyan(`lean-svm-verify verify --program-id ${summary.programId}`)}`
+        : c.bgRed("HASH MISMATCH")
+    );
     if (!summary.exactMatch || !summary.trimmedMatch) {
       throw new Error("On-chain ELF hash mismatch after deploy");
     }
@@ -270,6 +456,10 @@ async function main(): Promise<void> {
     if (!commit) throw new Error("Could not detect git HEAD commit. Pass --commit <sha>");
 
     const baseImage = strFlag(flags, "base-image") || target.baseImage || DEFAULT_BUILDER_IMAGE;
+
+    if (!jsonMode) banner("OtterSec Remote Build Verification");
+
+    const { verifyOnOtterSec } = await import("./ottersec.js");
     const res = await verifyOnOtterSec({
       rpcUrl,
       keypairPath: resolve(cwd, keypairPath),
@@ -279,13 +469,23 @@ async function main(): Promise<void> {
       libraryName: target.outputName,
       baseImage,
       noPoll: Boolean(flags["no-poll"]),
+      silent: jsonMode,
     });
 
+    if (jsonMode) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+
     if (res.isVerified) {
-      console.log("\nVERIFIED ON OTTERSEC");
-      console.log(`Hash:    ${res.onChainHash}`);
-      console.log(`Status:  https://verify.osec.io/status/${programId}`);
-      console.log(`Solscan: https://solscan.io/account/${programId}`);
+      kvCard([
+        ["Verified Hash", c.greenBold(res.onChainHash || "")],
+        ["OtterSec", c.cyan(`https://verify.osec.io/status/${programId}`)],
+        ["Solscan", c.cyan(`https://solscan.io/account/${programId}`)],
+      ]);
+      railEnd(`${c.bgGreen("VERIFIED")}  On-chain bytecode matches ${gitUrl}@${commit}`);
+    } else {
+      railEnd(`${c.bgCyan("QUEUED")}  Track job at https://verify.osec.io/job/${res.requestId}`);
     }
     return;
   }
@@ -294,14 +494,28 @@ async function main(): Promise<void> {
     const rpcUrl = reqFlag(flags, "rpc", "SOLANA_RPC_URL");
     const keypairPath = reqFlag(flags, "keypair", "SOLANA_KEYPAIR");
     const programId = reqFlag(flags, "program-id");
-    uploadProgramMetadata({
+
+    if (!jsonMode) {
+      banner("ProgramMetadata Upload");
+      section(programId);
+    }
+
+    const res = uploadProgramMetadata({
       cwd,
       programId,
       keypairPath,
       rpcUrl,
       idlPath: strFlag(flags, "idl"),
       securityPath: strFlag(flags, "security"),
+      silent: jsonMode,
     });
+
+    if (jsonMode) {
+      console.log(JSON.stringify({ ok: true, programId, uploaded: res.uploaded }, null, 2));
+      return;
+    }
+
+    railEnd(`${c.bgGreen("UPDATED")}  Uploaded ${res.uploaded.join(", ")} for ${programId}`);
     return;
   }
 
@@ -310,23 +524,67 @@ async function main(): Promise<void> {
     const programId = reqFlag(flags, "program-id");
     const soFlag = strFlag(flags, "so");
     const localHashes = soFlag ? hashElfFile(resolve(cwd, soFlag)) : undefined;
+
+    if (!jsonMode) banner("On-Chain Verification Status");
+    const sp = startSpinner(`Inspecting ${programId}`, jsonMode);
+    const { inspectOnChainProgram } = await import("./solana.js");
     const info = await inspectOnChainProgram(rpcUrl, programId, localHashes?.size);
-    console.log(`Program ID:       ${info.programId}`);
-    console.log(`ProgramData PDA:  ${info.programDataPda}`);
-    console.log(`Deployed Slot:    ${info.deployedSlot.toString()}`);
-    console.log(`On-Chain Trimmed: ${info.trimmedSha256}`);
-    if (localHashes) {
-      console.log(`Local Trimmed:    ${localHashes.trimmedSha256} (${info.trimmedSha256 === localHashes.trimmedSha256 ? "MATCH" : "MISMATCH"})`);
-    }
+    let otter: any = null;
     try {
       const r = await fetch(`https://verify.osec.io/status/${programId}`);
-      if (r.ok) {
-        const s = (await r.json()) as any;
-        console.log(`OtterSec:         is_verified=${s.is_verified} commit=${s.commit || "-"} hash=${s.executable_hash || "-"}`);
-      }
-    } catch {
-      console.log("OtterSec:         unavailable");
+      if (r.ok) otter = await r.json();
+    } catch {}
+    sp.succeed(`Fetched ProgramData at slot ${info.deployedSlot.toString()}`);
+
+    const localMatch = localHashes ? info.trimmedSha256 === localHashes.trimmedSha256 : undefined;
+
+    if (jsonMode) {
+      console.log(
+        JSON.stringify(
+          {
+            programId: info.programId,
+            programDataPda: info.programDataPda,
+            deployedSlot: info.deployedSlot.toString(),
+            accountBytes: info.accountBytes,
+            onChainTrimmedSha256: info.trimmedSha256,
+            localTrimmedSha256: localHashes?.trimmedSha256,
+            localMatch,
+            ottersec: otter,
+          },
+          null,
+          2
+        )
+      );
+      return;
     }
+
+    section(info.programId);
+    const rows: Array<[string, string]> = [
+      ["ProgramData PDA", info.programDataPda],
+      ["Deployed Slot", info.deployedSlot.toString()],
+      ["On-Chain Trimmed", c.green(info.trimmedSha256)],
+    ];
+    if (localHashes) {
+      rows.push([
+        "Local Trimmed",
+        `${localHashes.trimmedSha256} ${localMatch ? c.green("(MATCH)") : c.red("(MISMATCH)")}`,
+      ]);
+    }
+    if (otter) {
+      rows.push([
+        "OtterSec",
+        otter.is_verified
+          ? `${c.greenBold("VERIFIED")} ${c.dim(`commit=${otter.commit}`)}`
+          : `${c.amber("UNVERIFIED")} ${c.dim(otter.message || "")}`,
+      ]);
+    } else {
+      rows.push(["OtterSec", c.dim("unavailable")]);
+    }
+    rows.push(["Solscan", c.cyan(`https://solscan.io/account/${info.programId}`)]);
+    kvCard(rows);
+
+    const endBadge = otter?.is_verified ? c.bgGreen("VERIFIED") : c.bgAmber("UNVERIFIED");
+    railEnd(`${endBadge}  https://verify.osec.io/status/${info.programId}`);
     return;
   }
 
@@ -334,6 +592,11 @@ async function main(): Promise<void> {
 }
 
 main().catch((err: any) => {
-  console.error(`[lean-svm-verify] Error: ${err?.message || err}`);
+  const msg = err?.message || String(err);
+  if (process.argv.includes("--json")) {
+    console.log(JSON.stringify({ ok: false, error: msg }));
+  } else {
+    printError(msg, "Run `lean-svm-verify --help` for usage and flags.");
+  }
   process.exit(1);
 });

@@ -9,22 +9,25 @@ export interface BuildOptions {
   target: ProgramTarget;
   mode: "local" | "docker";
   baseImage?: string;
+  silent?: boolean;
 }
 
 export interface BuildResult {
   soPath: string;
   hashes: ElfHashes;
+  durationMs: number;
 }
 
 export function runBuild(opts: BuildOptions): BuildResult {
-  const { cwd, target, mode } = opts;
+  const { cwd, target, mode, silent } = opts;
+  const start = Date.now();
   const deployDir = resolve(cwd, "target", "deploy");
   mkdirSync(deployDir, { recursive: true });
   const soPath = join(deployDir, `${target.outputName}.so`);
+  const stdio = silent ? (["ignore", "pipe", "pipe"] as const) : ("inherit" as const);
 
   if (mode === "docker") {
     const image = opts.baseImage || target.baseImage;
-    console.log(`[lean-svm-verify] Running reproducible Docker build (${image})`);
     const absCwd = resolve(cwd);
     execFileSync(
       "docker",
@@ -41,19 +44,17 @@ export function runBuild(opts: BuildOptions): BuildResult {
         "--library-name",
         target.outputName,
       ],
-      { cwd: absCwd, stdio: "inherit" }
+      { cwd: absCwd, stdio: stdio as any }
     );
   } else {
     const projDir = resolve(cwd, target.leanProject);
-    console.log(`[lean-svm-verify] Running local Lean build in ${projDir}`);
     if (!existsSync(resolve(projDir, "lake-manifest.json"))) {
-      console.log("[lean-svm-verify] lake-manifest.json missing; running `lake update`...");
-      execFileSync("lake", ["update"], { cwd: projDir, stdio: "inherit" });
+      execFileSync("lake", ["update"], { cwd: projDir, stdio: stdio as any });
     }
-    execFileSync("lake", ["build", target.module], { cwd: projDir, stdio: "inherit" });
+    execFileSync("lake", ["build", target.module], { cwd: projDir, stdio: stdio as any });
     const buildArgs = ["exe", "lean-svm", "build", target.module, target.entrypoint, "-o", soPath];
     if (target.certify) buildArgs.push("--certify");
-    execFileSync("lake", buildArgs, { cwd: projDir, stdio: "inherit" });
+    execFileSync("lake", buildArgs, { cwd: projDir, stdio: stdio as any });
   }
 
   if (!existsSync(soPath)) {
@@ -61,5 +62,5 @@ export function runBuild(opts: BuildOptions): BuildResult {
   }
 
   const hashes = hashElfFile(soPath);
-  return { soPath, hashes };
+  return { soPath, hashes, durationMs: Date.now() - start };
 }

@@ -1,6 +1,6 @@
 {
   "name": "lean-svm-verify",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Cross-platform CLI for building, deploying, and verifying Lean 4 lean-svm Solana programs on OtterSec and Solscan",
   "type": "module",
   "bin": {

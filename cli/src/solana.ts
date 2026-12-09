@@ -10,6 +10,7 @@ import {
   TransactionInstruction,
 } from "@solana/web3.js";
 import { ElfHashes, computeElfHashes } from "./hash.js";
+import { c, formatBytes, kvCard, railLine, renderProgressBar, section, startSpinner } from "./ui.js";
 
 export const BPF_LOADER_UPGRADEABLE = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
 const PROGRAM_ACCOUNT_SPACE = 36;
@@ -40,6 +41,7 @@ export interface DeployOptions {
   programKeypairPath?: string;
   maxDataLen?: number;
   reuseBuffer?: string;
+  silent?: boolean;
 }
 
 export interface DeploySummary {
@@ -85,6 +87,7 @@ async function sendAndConfirmWithRetry(
 }
 
 export async function deployOrUpgradeProgram(opts: DeployOptions): Promise<DeploySummary> {
+  const silent = Boolean(opts.silent);
   const authority = loadKeypair(opts.keypairPath);
   const elfBytes = readFileSync(opts.soPath);
   const localHashes = computeElfHashes(elfBytes);
@@ -108,7 +111,7 @@ export async function deployOrUpgradeProgram(opts: DeployOptions): Promise<Deplo
 
   if (!isUpgrade && !programKeypair) {
     throw new Error(
-      `Program ${programId.toBase58()} does not exist on-chain yet. For a first deploy, pass --program-keypair <file> or omit --program-id to generate a new program keypair.`
+      `Program ${programId.toBase58()} does not exist on-chain yet. For a first deploy, pass --program-keypair <file> or omit --program-id to generate one.`
     );
   }
 
@@ -121,7 +124,7 @@ export async function deployOrUpgradeProgram(opts: DeployOptions): Promise<Deplo
   const estFees = (numChunks + 4) * 5000;
 
   let extraRent = 0;
-  let targetMaxDataLen = opts.maxDataLen ?? Math.max(elfBytes.length * 2, elfBytes.length + 16384);
+  const targetMaxDataLen = opts.maxDataLen ?? Math.max(elfBytes.length * 2, elfBytes.length + 16384);
   if (!isUpgrade) {
     extraRent += await connection.getMinimumBalanceForRentExemption(PROGRAM_ACCOUNT_SPACE);
     extraRent += await connection.getMinimumBalanceForRentExemption(
@@ -141,14 +144,18 @@ export async function deployOrUpgradeProgram(opts: DeployOptions): Promise<Deplo
   }
 
   const totalNeeded = bufferRent + extraRent + estFees;
-  console.log(`Authority:   ${authority.publicKey.toBase58()}`);
-  console.log(`Mode:        ${isUpgrade ? "UPGRADE" : "FIRST DEPLOY"}`);
-  console.log(`Program ID:  ${programId.toBase58()}`);
-  console.log(`ProgramData: ${programDataPda.toBase58()}`);
-  console.log(`ELF size:    ${elfBytes.length} bytes`);
-  console.log(`Exact SHA:   ${localHashes.exactSha256}`);
-  console.log(`Trimmed SHA: ${localHashes.trimmedSha256}`);
-  console.log(`Balance:     ${(balBefore / 1e9).toFixed(6)} SOL (est. needed: ${(totalNeeded / 1e9).toFixed(6)} SOL)`);
+
+  if (!silent) {
+    section(isUpgrade ? "Program Upgrade" : "First Program Deploy");
+    kvCard([
+      ["Authority", authority.publicKey.toBase58()],
+      ["Program ID", c.cyan(programId.toBase58())],
+      ["ProgramData", programDataPda.toBase58()],
+      ["ELF Binary", `${formatBytes(elfBytes.length)} (${localHashes.header.elfClass} ${localHashes.header.sbpfVersion})`],
+      ["Trimmed SHA", c.green(localHashes.trimmedSha256)],
+      ["Balance", `${(balBefore / 1e9).toFixed(6)} SOL ${c.dim(`(needed ~${(totalNeeded / 1e9).toFixed(6)} SOL)`)}`],
+    ]);
+  }
 
   if (balBefore < totalNeeded) {
     throw new Error(
@@ -156,15 +163,14 @@ export async function deployOrUpgradeProgram(opts: DeployOptions): Promise<Deplo
     );
   }
 
-  // Extend ProgramData automatically if upgrading with a larger ELF
   if (isUpgrade) {
     const pdInfo = await connection.getAccountInfo(programDataPda, "confirmed");
     const currentCapacity = pdInfo!.data.length - PROGRAMDATA_HEADER_SIZE;
     if (elfBytes.length > currentCapacity) {
       const additional = elfBytes.length - currentCapacity + 4096;
-      console.log(`Extending ProgramData by ${additional} bytes...`);
+      const spExt = startSpinner(`Extending ProgramData by ${additional} bytes`, silent);
       const extData = Buffer.alloc(8);
-      extData.writeUInt32LE(6, 0); // ExtendProgram
+      extData.writeUInt32LE(6, 0);
       extData.writeUInt32LE(additional, 4);
       const extIx = new TransactionInstruction({
         programId: BPF_LOADER_UPGRADEABLE,
@@ -181,16 +187,17 @@ export async function deployOrUpgradeProgram(opts: DeployOptions): Promise<Deplo
         tx.sign(authority);
         return tx;
       });
-      console.log(`ProgramData extended: ${extSig}`);
+      spExt.succeed(`ProgramData extended (${extSig.slice(0, 12)}...)`);
     }
   }
 
-  // 1. Initialize or reuse buffer
+  // 1. Buffer init
   let bufferPubkey: PublicKey;
   if (opts.reuseBuffer) {
     bufferPubkey = new PublicKey(opts.reuseBuffer);
-    console.log(`Reusing buffer: ${bufferPubkey.toBase58()}`);
+    if (!silent) railLine(`Reusing buffer ${bufferPubkey.toBase58()}`);
   } else {
+    const spBuf = startSpinner("Initializing deploy buffer account", silent);
     const bufferKeypair = Keypair.generate();
     bufferPubkey = bufferKeypair.publicKey;
     const createBufIx = SystemProgram.createAccount({
@@ -201,7 +208,7 @@ export async function deployOrUpgradeProgram(opts: DeployOptions): Promise<Deplo
       programId: BPF_LOADER_UPGRADEABLE,
     });
     const initBufData = Buffer.alloc(4);
-    initBufData.writeUInt32LE(0, 0); // InitializeBuffer
+    initBufData.writeUInt32LE(0, 0);
     const initBufIx = new TransactionInstruction({
       programId: BPF_LOADER_UPGRADEABLE,
       keys: [
@@ -210,29 +217,29 @@ export async function deployOrUpgradeProgram(opts: DeployOptions): Promise<Deplo
       ],
       data: initBufData,
     });
-    const initSig = await sendAndConfirmWithRetry(connection, (blockhash) => {
+    await sendAndConfirmWithRetry(connection, (blockhash) => {
       const tx = new Transaction({ feePayer: authority.publicKey, recentBlockhash: blockhash })
         .add(createBufIx)
         .add(initBufIx);
       tx.sign(authority, bufferKeypair);
       return tx;
     });
-    console.log(`Buffer initialized: ${bufferPubkey.toBase58()} (${initSig})`);
+    spBuf.succeed(`Buffer ready (${bufferPubkey.toBase58()})`);
   }
 
-  // 2. Write chunks
+  // 2. Chunked upload with live progress bar
   const chunks: { offset: number; slice: Buffer }[] = [];
   for (let offset = 0; offset < elfBytes.length; offset += CHUNK_SIZE) {
     chunks.push({ offset, slice: elfBytes.subarray(offset, Math.min(offset + CHUNK_SIZE, elfBytes.length)) });
   }
-  console.log(`Writing ${chunks.length} chunks...`);
+  const spWrite = startSpinner(`Uploading ELF ${renderProgressBar(0, chunks.length)}`, silent);
   for (let b = 0; b < chunks.length; b += CHUNK_BATCH) {
     const batch = chunks.slice(b, b + CHUNK_BATCH);
     await Promise.all(
       batch.map(({ offset, slice }) =>
         sendAndConfirmWithRetry(connection, (blockhash) => {
           const data = Buffer.alloc(16 + slice.length);
-          data.writeUInt32LE(1, 0); // Write
+          data.writeUInt32LE(1, 0);
           data.writeUInt32LE(offset, 4);
           data.writeBigUInt64LE(BigInt(slice.length), 8);
           slice.copy(data, 16);
@@ -250,11 +257,14 @@ export async function deployOrUpgradeProgram(opts: DeployOptions): Promise<Deplo
         })
       )
     );
-    console.log(`  wrote ${Math.min(b + CHUNK_BATCH, chunks.length)}/${chunks.length}`);
+    const done = Math.min(b + CHUNK_BATCH, chunks.length);
+    spWrite.update(`Uploading ELF ${renderProgressBar(done, chunks.length)}`);
     await new Promise((r) => setTimeout(r, BATCH_DELAY_MS));
   }
+  spWrite.succeed(`Uploaded ${chunks.length} chunks (${formatBytes(elfBytes.length)})`);
 
-  // 3. Finalize deploy or upgrade
+  // 3. Finalize deploy / upgrade
+  const spFinal = startSpinner(isUpgrade ? "Submitting Upgrade transaction" : "Submitting DeployWithMaxDataLen", silent);
   let finalSig: string;
   if (!isUpgrade) {
     const progRent = await connection.getMinimumBalanceForRentExemption(PROGRAM_ACCOUNT_SPACE);
@@ -266,7 +276,7 @@ export async function deployOrUpgradeProgram(opts: DeployOptions): Promise<Deplo
       programId: BPF_LOADER_UPGRADEABLE,
     });
     const deployData = Buffer.alloc(12);
-    deployData.writeUInt32LE(2, 0); // DeployWithMaxDataLen
+    deployData.writeUInt32LE(2, 0);
     deployData.writeBigUInt64LE(BigInt(targetMaxDataLen), 4);
     const deployIx = new TransactionInstruction({
       programId: BPF_LOADER_UPGRADEABLE,
@@ -289,10 +299,9 @@ export async function deployOrUpgradeProgram(opts: DeployOptions): Promise<Deplo
       tx.sign(authority, programKeypair!);
       return tx;
     });
-    console.log(`DEPLOY CONFIRMED: ${finalSig}`);
   } else {
     const upData = Buffer.alloc(4);
-    upData.writeUInt32LE(3, 0); // Upgrade
+    upData.writeUInt32LE(3, 0);
     const upIx = new TransactionInstruction({
       programId: BPF_LOADER_UPGRADEABLE,
       keys: [
@@ -311,12 +320,19 @@ export async function deployOrUpgradeProgram(opts: DeployOptions): Promise<Deplo
       tx.sign(authority);
       return tx;
     });
-    console.log(`UPGRADE CONFIRMED: ${finalSig}`);
   }
+  spFinal.succeed(`${isUpgrade ? "Upgrade" : "Deploy"} confirmed (${finalSig.slice(0, 16)}...)`);
 
-  // Wait 3s for RPC 1-slot read settlement
+  const spCheck = startSpinner("Confirming settled on-chain ProgramData hash", silent);
   await new Promise((r) => setTimeout(r, 3000));
   const settled = await inspectOnChainProgram(opts.rpcUrl, programId.toBase58(), elfBytes.length);
+  const exactMatch = settled.exactSha256 === localHashes.exactSha256;
+  const trimmedMatch = settled.trimmedSha256 === localHashes.trimmedSha256;
+  if (exactMatch && trimmedMatch) {
+    spCheck.succeed(`On-chain ELF verified at slot ${settled.deployedSlot.toString()}`);
+  } else {
+    spCheck.fail("On-chain ELF hash mismatch");
+  }
 
   return {
     mode: isUpgrade ? "upgrade" : "deploy",
@@ -327,8 +343,8 @@ export async function deployOrUpgradeProgram(opts: DeployOptions): Promise<Deplo
     localHashes,
     onChainExactSha256: settled.exactSha256,
     onChainTrimmedSha256: settled.trimmedSha256,
-    exactMatch: settled.exactSha256 === localHashes.exactSha256,
-    trimmedMatch: settled.trimmedSha256 === localHashes.trimmedSha256,
+    exactMatch,
+    trimmedMatch,
   };
 }
 
