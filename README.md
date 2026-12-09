@@ -174,7 +174,7 @@ Drop into `.github/workflows/verify.yml` in any `lean-svm` repo:
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: oryxonchain/lean-svm-verify@main
+- uses: oryxonchain/lean-svm-verify@v1
   with:
     config: lean-svm-verify.toml
     axiom-namespace: "Counter."

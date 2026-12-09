@@ -2,6 +2,10 @@ name: "Lean SVM Certified Build & Axiom Census"
 description: "Build a Lean 4 lean-svm Solana program with --certify, verify zero sorry/native_decide axioms, and output reproducible ELF hashes"
 author: "oryxonchain"
 
+branding:
+  icon: "shield"
+  color: "green"
+
 inputs:
   config:
     description: "Path to lean-svm-verify.toml"
