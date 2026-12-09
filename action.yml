@@ -91,7 +91,8 @@ runs:
         #eval show MetaM Unit from do
           let env ← getEnv
           let allowed : Std.HashSet Name := Std.HashSet.ofList [\`propext, \`Classical.choice, \`Quot.sound]
-          let prefixes : List String := "$INPUT_AXIOM_NS".splitOn " " |>.filter (!·.isEmpty)
+          let rawNs := (← IO.getEnv "INPUT_AXIOM_NS").getD ""
+          let prefixes : List String := rawNs.splitOn " " |>.filter (!·.isEmpty)
           let mut checked := 0
           for (n, info) in env.constants.fold (init := #[]) (fun acc n info => acc.push (n, info)) do
             let s := n.toString
@@ -104,9 +105,10 @@ runs:
           IO.println s!"PASS: axiom census verified {checked} theorems (strictly [propext, Classical.choice, Quot.sound])"
         EOF
           if [ "$INPUT_BASE_IMAGE" = "local" ]; then
-            (cd "$LEAN_PROJECT" && lake env lean "$CHECK_SCRIPT")
+            (cd "$LEAN_PROJECT" && INPUT_AXIOM_NS="$INPUT_AXIOM_NS" lake env lean "$CHECK_SCRIPT")
           else
-            docker run --rm -v "$GITHUB_WORKSPACE:/build" -v "$CHECK_SCRIPT:/tmp/census.lean:ro" \
+            docker run --rm -e "INPUT_AXIOM_NS=$INPUT_AXIOM_NS" \
+              -v "$GITHUB_WORKSPACE:/build" -v "$CHECK_SCRIPT:/tmp/census.lean:ro" \
               -w "/build/$LEAN_PROJECT" "$INPUT_BASE_IMAGE" lake env lean /tmp/census.lean
           fi
           rm -f "$CHECK_SCRIPT"
