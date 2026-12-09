@@ -22,7 +22,7 @@ inputs:
   base-image:
     description: "Docker builder image (set to 'local' to run on host Lean toolchain instead of Docker)"
     required: false
-    default: "ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-4"
+    default: "ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-5"
 
 outputs:
   so-path:

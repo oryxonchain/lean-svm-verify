@@ -493,7 +493,15 @@ async function main(): Promise<void> {
   if (cmd === "metadata") {
     const rpcUrl = reqFlag(flags, "rpc", "SOLANA_RPC_URL");
     const keypairPath = reqFlag(flags, "keypair", "SOLANA_KEYPAIR");
-    const programId = reqFlag(flags, "program-id");
+    let programId = strFlag(flags, "program-id");
+    if (!programId && existsSync(resolve(cwd, "lean-svm-verify.toml"))) {
+      const cfg = loadVerifyConfig(cwd);
+      const target = selectProgram(cfg, strFlag(flags, "library-name"));
+      programId = target.programId;
+    }
+    if (!programId) {
+      throw new Error("Missing --program-id (or program_id in lean-svm-verify.toml)");
+    }
 
     if (!jsonMode) {
       banner("ProgramMetadata Upload");
@@ -521,8 +529,23 @@ async function main(): Promise<void> {
 
   if (cmd === "status") {
     const rpcUrl = reqFlag(flags, "rpc", "SOLANA_RPC_URL");
-    const programId = reqFlag(flags, "program-id");
-    const soFlag = strFlag(flags, "so");
+    let programId = strFlag(flags, "program-id");
+    let soFlag = strFlag(flags, "so");
+    if ((!programId || !soFlag) && existsSync(resolve(cwd, "lean-svm-verify.toml"))) {
+      const cfg = loadVerifyConfig(cwd);
+      const libName = strFlag(flags, "library-name");
+      if (libName || cfg.programs.length === 1) {
+        const target = selectProgram(cfg, libName);
+        if (!programId) programId = target.programId;
+        if (!soFlag) {
+          const candidate = resolve(cwd, "target", "deploy", `${target.outputName}.so`);
+          if (existsSync(candidate)) soFlag = candidate;
+        }
+      }
+    }
+    if (!programId) {
+      throw new Error("Missing --program-id (or program_id in lean-svm-verify.toml; pass --library-name for multi-program repos)");
+    }
     const localHashes = soFlag ? hashElfFile(resolve(cwd, soFlag)) : undefined;
 
     if (!jsonMode) banner("On-Chain Verification Status");

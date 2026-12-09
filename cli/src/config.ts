@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-export const DEFAULT_BUILDER_IMAGE = "ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-4";
+export const DEFAULT_BUILDER_IMAGE = "ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-5";
 export const DEFAULT_LEAN_VERSION = "v4.36.0";
 export const DEFAULT_SOLANA_VERSION = "4.4.2";
 

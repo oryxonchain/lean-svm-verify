@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       image_tag:
-        description: "Immutable image tag to publish (e.g. v4.36.0-4)"
+        description: "Immutable image tag to publish (e.g. v4.36.0-5)"
         required: false
-        default: "v4.36.0-4"
+        default: "v4.36.0-5"
       lean_version:
         description: "Lean 4 toolchain version"
         required: false
@@ -35,7 +35,7 @@ jobs:
       - name: Resolve image tag
         id: meta
         run: |
-          TAG="${{ github.event.inputs.image_tag || 'v4.36.0-4' }}"
+          TAG="${{ github.event.inputs.image_tag || 'v4.36.0-5' }}"
           LEAN_VER="${{ github.event.inputs.lean_version || 'v4.36.0' }}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "lean_version=$LEAN_VER" >> "$GITHUB_OUTPUT"
@@ -69,6 +69,18 @@ jobs:
           echo "Build 2 SHA-256: $H2"
           test "$H1" = "$H2"
           echo "PASS: deterministic sBPF v3 build verified inside container"
+
+          # Multi-program Cargo workspace member smoke test (simulates solana-verify running inside programs/<name>)
+          cp -r examples/counter /tmp/smoke_ws
+          mkdir -p /tmp/smoke_ws/programs/lean_counter/src
+          printf '[package]\nname = "lean_counter"\nversion = "0.1.0"\nedition = "2021"\n\n[lib]\nname = "lean_counter"\ncrate-type = ["cdylib"]\n' > /tmp/smoke_ws/programs/lean_counter/Cargo.toml
+          echo '// stub' > /tmp/smoke_ws/programs/lean_counter/src/lib.rs
+          docker run --rm -v /tmp/smoke_ws:/build -w /build/programs/lean_counter ${{ env.IMAGE_NAME }}:smoke \
+            cargo build-sbf
+          H3="$(sha256sum /tmp/smoke_ws/target/deploy/lean_counter.so | awk '{print $1}')"
+          echo "Workspace member SHA-256: $H3"
+          test "$H1" = "$H3"
+          echo "PASS: multi-program workspace member build matches root build bit-for-bit"
 
       - name: Log in to GHCR
         uses: docker/login-action@v3

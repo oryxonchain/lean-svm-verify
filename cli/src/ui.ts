@@ -1,6 +1,6 @@
 import { createInterface } from "node:readline/promises";
 
-export const CLI_VERSION = "0.3.0";
+export const CLI_VERSION = "0.3.1";
 
 export function isColorEnabled(): boolean {
   if (process.env.NO_COLOR !== undefined && process.env.NO_COLOR !== "") return false;

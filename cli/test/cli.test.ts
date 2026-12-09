@@ -178,6 +178,8 @@ output_name = "prog_b"
     assert.ok(rootCargo.includes("[workspace]"));
     assert.ok(rootCargo.includes('"programs/prog_a"'));
     assert.ok(rootCargo.includes('"programs/prog_b"'));
+    const memberCargo = readFileSync(join(dir, "programs", "prog_a", "Cargo.toml"), "utf-8");
+    assert.ok(!memberCargo.includes("[workspace"), "member Cargo.toml must not declare a nested [workspace]");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

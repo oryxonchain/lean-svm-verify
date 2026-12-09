@@ -123,7 +123,7 @@ lean-svm-verify doctor
 Example output:
 
 ```text
-◆ lean-svm-verify v0.3.0  Reproducibility Diagnostics
+◆ lean-svm-verify v0.3.1  Reproducibility Diagnostics
 │
 ├ Pre-Flight Checks
 │  ✓ lean-svm-verify.toml  1 target(s): lean_counter
@@ -247,7 +247,7 @@ module = "Counter"
 entrypoint = "Counter.entrypoint"
 output_name = "lean_counter"
 certify = true
-base_image = "ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-4"
+base_image = "ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-5"
 ```
 
 | Field | Required | Default | Description |
@@ -258,7 +258,7 @@ base_image = "ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-4"
 | `lean_project` | No | `"."` | Subdirectory containing `lakefile.toml` and `lean-toolchain` |
 | `lean_version` | No | `"v4.36.0"` | Expected Lean 4 version (checked by `doctor` and container wrapper) |
 | `certify` | No | `true` | Pass `--certify` to `lean-svm` (validates lowering, SSA opts, and codegen refinement; skips unverified peephole) |
-| `base_image` | No | `ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-4` | Pinned Docker image tag used by `build` and `verify` |
+| `base_image` | No | `ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-5` | Pinned Docker image tag used by `build` and `verify` |
 | `program_id` | No | - | Optional default Solana Program ID for `deploy` and `verify` |
 
 <details>
@@ -270,7 +270,7 @@ Repos containing multiple Lean 4 Solana programs can define `[[program]]` entrie
 [build]
 lean_version = "v4.36.0"
 certify = true
-base_image = "ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-4"
+base_image = "ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-5"
 
 [[program]]
 module = "App.Vault"
@@ -326,7 +326,7 @@ jobs:
 | `config` | `lean-svm-verify.toml` | Path to config file |
 | `library-name` | `""` | Target `output_name` for multi-program repos |
 | `axiom-namespace` | `""` | Space-separated Lean namespace prefix(es) checked by `Lean.collectAxioms` (fails on `sorry`, `native_decide`, or custom axioms outside `[propext, Classical.choice, Quot.sound]`) |
-| `base-image` | `ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-4` | Docker builder image (or `local` to use host Lean toolchain) |
+| `base-image` | `ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-5` | Docker builder image (or `local` to use host Lean toolchain) |
 
 | Output | Description |
 |---|---|
@@ -342,13 +342,14 @@ Published builder tags are immutable once pushed so existing on-chain OtterSec v
 
 | Image Tag | Lean 4 | Solana CLI | Rust | `solana-verify` | `program-metadata` | Status |
 |---|---|---|---|---|---|---|
-| `ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-4` | `v4.36.0` | `v4.4.2` | `1.100.1` | `0.6.1` | `0.11.0` | Current (multi-program, `lean_project`, SLSA) |
+| `ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-5` | `v4.36.0` | `v4.4.2` | `1.100.1` | `0.6.1` | `0.11.0` | Current (workspace member walk-up, multi-program, SLSA) |
+| `ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-4` | `v4.36.0` | `v4.4.2` | `1.100.1` | `0.6.1` | `0.11.0` | Previous (multi-program, `lean_project`, SLSA) |
 | `ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-3` | `v4.36.0` | `v4.4.2` | `1.100.1` | `0.6.1` | `0.11.0` | Immutable archive (`lean-pqc` verified) |
 
 Verify container build provenance locally with GitHub CLI:
 
 ```bash
-gh attestation verify oci://ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-4 \
+gh attestation verify oci://ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-5 \
   --owner oryxonchain
 ```
 
@@ -382,7 +383,7 @@ solana-verify verify-from-repo \
   -k /path/to/authority.json \
   --skip-build --skip-prompt \
   --commit-hash YOUR_COMMIT_HASH \
-  --base-image ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-4 \
+  --base-image ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-5 \
   --library-name YOUR_OUTPUT_NAME \
   https://github.com/you/your-repo
 

@@ -1,32 +1,22 @@
 #!/usr/bin/env bash
 # Drop-in replacement for cargo-build-sbf inside the lean-svm-builder Docker image.
-# Intercepts `cargo build-sbf` when lean-svm-verify.toml is present and compiles
-# the configured Lean 4 program(s) via `lake exe lean-svm build`.
+# Intercepts `cargo build-sbf` when lean-svm-verify.toml is present in the crate
+# directory or any parent Cargo workspace root, and compiles the configured Lean 4
+# program(s) via `lake exe lean-svm build`.
 set -euo pipefail
 
-DIR="$(pwd)"
-CONFIG="$DIR/lean-svm-verify.toml"
-
-if [ ! -f "$CONFIG" ]; then
-  exec /usr/local/bin/real-cargo-build-sbf "$@"
-fi
-
-PARSER="/usr/local/bin/lean-svm-parse-config"
-if [ ! -x "$PARSER" ]; then
-  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  PARSER="$SCRIPT_DIR/parse-config.py"
-fi
-
-# Extract optional target library/manifest hints passed by solana-verify
+CRATE_DIR="$(pwd)"
 LIBRARY_NAME="${SOLANA_VERIFY_LIBRARY_NAME:-}"
+SBF_OUT_DIR=""
 PREV=""
+
 for arg in "$@"; do
   if [ "$PREV" = "--manifest-path" ]; then
-    MANIFEST_DIR="$(cd "$(dirname "$arg")" && pwd)"
-    if [ -f "$MANIFEST_DIR/lean-svm-verify.toml" ]; then
-      DIR="$MANIFEST_DIR"
-      CONFIG="$DIR/lean-svm-verify.toml"
-    fi
+    CRATE_DIR="$(cd "$(dirname "$arg")" && pwd)"
+    PREV=""
+    continue
+  elif [ "$PREV" = "--sbf-out-dir" ]; then
+    SBF_OUT_DIR="$arg"
     PREV=""
     continue
   elif [ "$PREV" = "--library-name" ] || [ "$PREV" = "-p" ] || [ "$PREV" = "--package" ]; then
@@ -37,17 +27,78 @@ for arg in "$@"; do
   case "$arg" in
     --manifest-path=*)
       MP="${arg#--manifest-path=}"
-      MANIFEST_DIR="$(cd "$(dirname "$MP")" && pwd)"
-      if [ -f "$MANIFEST_DIR/lean-svm-verify.toml" ]; then
-        DIR="$MANIFEST_DIR"
-        CONFIG="$DIR/lean-svm-verify.toml"
-      fi
+      CRATE_DIR="$(cd "$(dirname "$MP")" && pwd)"
       ;;
+    --sbf-out-dir=*) SBF_OUT_DIR="${arg#--sbf-out-dir=}" ;;
     --library-name=*) LIBRARY_NAME="${arg#--library-name=}" ;;
     --package=*) LIBRARY_NAME="${arg#--package=}" ;;
-    --manifest-path|--library-name|-p|--package) PREV="$arg" ;;
+    --manifest-path|--sbf-out-dir|--library-name|-p|--package) PREV="$arg" ;;
   esac
 done
+
+# Walk up from CRATE_DIR to find the workspace root containing lean-svm-verify.toml
+SEARCH_DIR="$CRATE_DIR"
+CONFIG=""
+DIR=""
+while true; do
+  if [ -f "$SEARCH_DIR/lean-svm-verify.toml" ]; then
+    DIR="$SEARCH_DIR"
+    CONFIG="$SEARCH_DIR/lean-svm-verify.toml"
+    break
+  fi
+  PARENT="$(dirname "$SEARCH_DIR")"
+  if [ "$PARENT" = "$SEARCH_DIR" ]; then
+    break
+  fi
+  SEARCH_DIR="$PARENT"
+done
+
+if [ -z "$CONFIG" ]; then
+  exec /usr/local/bin/real-cargo-build-sbf "$@"
+fi
+
+PARSER="/usr/local/bin/lean-svm-parse-config"
+if [ ! -x "$PARSER" ]; then
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  PARSER="$SCRIPT_DIR/parse-config.py"
+fi
+
+# When solana-verify invokes `cargo build-sbf` from a workspace member directory
+# (e.g. /build/programs/<name>) without forwarding --library-name, infer the target
+# library name from that member's Cargo.toml if it matches a configured program.
+if [ -z "$LIBRARY_NAME" ] && [ -f "$CRATE_DIR/Cargo.toml" ]; then
+  INFERRED="$(python3 - "$CRATE_DIR/Cargo.toml" "$CONFIG" "$PARSER" <<'PY'
+import re, subprocess, sys, json
+cargo_path, cfg_path, parser_path = sys.argv[1], sys.argv[2], sys.argv[3]
+text = open(cargo_path, "r", encoding="utf-8").read()
+section = ""
+lib_name = ""
+pkg_name = ""
+for raw in text.splitlines():
+    line = raw.split("#", 1)[0].strip()
+    if line.startswith("[") and line.endswith("]"):
+        section = line[1:-1].strip()
+        continue
+    m = re.match(r'^name\s*=\s*"([^"]+)"', line)
+    if m:
+        if section == "lib":
+            lib_name = m.group(1)
+        elif section == "package" and not pkg_name:
+            pkg_name = m.group(1)
+cand = lib_name or pkg_name
+if not cand:
+    sys.exit(0)
+out = subprocess.check_output([sys.executable, parser_path, "--config", cfg_path, "--json"], text=True)
+data = json.loads(out)
+names = [p["output_name"] for p in data.get("programs", [])]
+if cand in names:
+    print(cand)
+PY
+)"
+  if [ -n "$INFERRED" ]; then
+    LIBRARY_NAME="$INFERRED"
+  fi
+fi
 
 PARSER_ARGS=(--config "$CONFIG")
 if [ -n "$LIBRARY_NAME" ]; then
@@ -61,13 +112,14 @@ if [ -z "$ROWS" ]; then
 fi
 
 INSTALLED_LEAN="$(lean --version 2>/dev/null | head -n 1 || true)"
-mkdir -p "$DIR/target/deploy"
+OUT_DIR="${SBF_OUT_DIR:-$DIR/target/deploy}"
+mkdir -p "$OUT_DIR"
 
 while IFS=$'\t' read -r OUTPUT_NAME MODULE ENTRYPOINT LEAN_PROJECT LEAN_VERSION CERTIFY; do
   [ -z "$OUTPUT_NAME" ] && continue
 
   PROJECT_DIR="$(cd "$DIR/$LEAN_PROJECT" && pwd)"
-  echo "[lean-svm-verify] Target: $OUTPUT_NAME (module=$MODULE, entrypoint=$ENTRYPOINT, dir=$LEAN_PROJECT, certify=$CERTIFY)"
+  echo "[lean-svm-verify] Target: $OUTPUT_NAME (module=$MODULE, entrypoint=$ENTRYPOINT, dir=$LEAN_PROJECT, certify=$CERTIFY, out=$OUT_DIR)"
 
   if [ -n "$LEAN_VERSION" ]; then
     CLEAN_VER="${LEAN_VERSION#v}"
@@ -90,7 +142,7 @@ while IFS=$'\t' read -r OUTPUT_NAME MODULE ENTRYPOINT LEAN_PROJECT LEAN_VERSION 
 
     lake build "$MODULE"
 
-    SO="$DIR/target/deploy/${OUTPUT_NAME}.so"
+    SO="$OUT_DIR/${OUTPUT_NAME}.so"
     CMD=(exe lean-svm build "$MODULE" "$ENTRYPOINT" -o "$SO")
     if [ "$CERTIFY" = "true" ]; then
       CMD+=(--certify)

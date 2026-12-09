@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.1 / `v4.36.0-5` (2026-12-09)
+- Fix `cargo-build-sbf-wrapper.sh` for multi-program Cargo workspaces: walk up parent directories from workspace member crates (`programs/<name>`) to locate the workspace root `lean-svm-verify.toml`, infer `--library-name` from the member crate's `Cargo.toml`, and honor `--sbf-out-dir`
+- Fix `lean-svm-verify init` multi-program stubs so workspace member `programs/<name>/Cargo.toml` files omit nested `[workspace.metadata.cli]`
+- Resolve `program_id` from `lean-svm-verify.toml` (`--library-name`) automatically in `status` and `metadata`, and auto-compare local `target/deploy/<name>.so` in `status` when present
+- Add multi-program Cargo workspace member build smoke test to `docker-build.yml` and publish `ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-5`
+
 ## v0.3.0 (2026-12-09)
 
 - Upgraded CLI UI/UX (`cli/src/ui.ts`): TTY-aware ANSI color rails, live braille spinners, elapsed timers, chunk upload progress bars, structured key-value cards, and actionable fix hints in `doctor`.
