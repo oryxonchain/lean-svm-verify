@@ -139,7 +139,7 @@ solana-verify verify-from-repo \
   -k /path/to/keypair.json \
   --skip-build --skip-prompt \
   --commit-hash YOUR_COMMIT_HASH \
-  --base-image ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-2 \
+  --base-image ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-3 \
   --library-name YOUR_OUTPUT_NAME \
   https://github.com/you/your-repo
 ```
@@ -191,7 +191,7 @@ npx @solana-program/program-metadata write security \
 
 ## Docker image
 
-`ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-2`
+`ghcr.io/oryxonchain/lean-svm-builder:v4.36.0-3`
 
 | Component | Version |
 |-----------|---------|
